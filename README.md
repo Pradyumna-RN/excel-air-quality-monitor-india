@@ -33,7 +33,7 @@ The same three findings, computed from the workbook's own cells, are printed in 
 
 ## KPI snapshot
 
-Snapshot: `snapshots/aq_20261210.csv` · 1,080 rows (5 cities × 216 h) · 850 observed, 230 forecast · latest observed hour 2026-12-10 01:00 IST (build 01:48 IST).
+Snapshot: `snapshots/aq_20261210.csv` · 1,080 rows (5 cities × 216 h) · 850 observed, 230 forecast · latest observed hour 2026-12-10 01:00 IST (build 01:53 IST).
 
 | Metric | Value |
 |---|---|
@@ -119,7 +119,7 @@ Verified over COM in desktop Excel by switching the selector between Delhi, Mumb
 |---|---|
 | **README** | Question, sources/attribution, data terms, the modelled-data caveat, refresh instructions, assumptions, limitations, data dictionary |
 | **Config** | `tblCities` (City, Lat, Lon, Threshold, Hours) and `tblAQI` (US AQI breakpoints) |
-| **Data** | `tblAQ` — 1,080 rows × 13 columns, the hourly city panel |
+| **Data** | `tblAQ` — 1,080 rows × 13 columns, the hourly city panel. The table filter is preset to `IsObserved = 1` and forecast rows are hidden (greyed when the filter is cleared), so as opened the sheet ends at the latest observed hour — future-dated rows (e.g. tonight 23:00 in a 02:00 build) are never mistaken for observations. Verified in Excel: 230 forecast rows hidden, last visible row 2026-12-10 01:00, formulas still count hidden rows correctly |
 | **Analysis** | `tblStats` (per-city averages/counts), 24-hour city grid, correlations + lagged correlations, city ranking, day/night and weekday profiles, category check, selected-city chart series, and a Checks block |
 | **Dashboard** | KPI tiles, selectors, city summary with threshold flags, how-to-read panel, AQI legend, findings panel, 2 charts, hour-of-day heatmap |
 | **RefreshLog** | `tblRefreshLog` — one row per builder run (time IST, rows, observed, forecast), backed by `refresh_log.csv` |
@@ -250,7 +250,7 @@ There is no API key: both endpoints are public and rate-limited, not authenticat
 - **Timers only work while the file is open.** Excel's refresh-on-open / "refresh every N minutes" and `refresh.ps1` both need desktop Excel on a powered-on PC; there is no server-side schedule. The RefreshLog is the evidence trail — gaps in it are missed refreshes, by design visible.
 - **CAMS values can be revised.** The model analysis for a past hour can change between fetches. Snapshots therefore dedupe newest-wins (`AQ_History`), and two refreshes of the same hour may legitimately differ slightly.
 - **Adding cities needs a rebuild.** The city list lives in `src/build_workbook.py` (`CITIES`, which writes `tblCities`). Adding a row in `tblCities` + refreshing Power Query updates Data, but the Analysis/Dashboard scaffold (hour-grid columns, ranking rows) is generated for the configured count — re-run the builder after changing the list. Tested with a sixth city (E2).
-- **Fixed 192-row chart window.** The selected-city series is a 192-row per-row formula block (max observed hours for `past_days=7`). Lengthening the window in `queries.m`/builder requires enlarging that block; values beyond the window silently stop charting (the Checks block counts would still be right).
+- **Fixed 192-row chart window.** The selected-city series is a 192-row per-row formula block (max observed hours for `past_days=7`); the chart and `rngTime`/`rngPM` ranges end at the build-time observed extent so the time axis stops at the latest observed hour rather than running into tonight's forecast hours. Lengthening the window in `queries.m`/builder requires enlarging that block and the chart ranges; after a Power Query refresh the chart may need its range extended to the new observed extent.
 - **No dynamic-array spills.** The target Excel build does not spill `FILTER`/`SORTBY` results, so ranking/correlations use classic `LARGE`/`INDEX` windows (see Build notes). On Excel 365 the classic formulas still work; they are not the shortest form.
 - **Values workbook is a dated snapshot.** Its stale flag is frozen at build time by design; check its `RefreshStamp` date before quoting. The live workbook's flag is computed against `NOW()` and will (correctly) show STALE once the file is >3 h unrefreshed.
 - **One grid cell per city.** Lat/lon are city-centre points at 4 decimals; within-city variation (e.g. Delhi NCR extremes) is smoothed away by the ~11 km model grid.
@@ -274,6 +274,15 @@ In short: my licence covers my work; their terms govern their data. Do not redis
 Air quality: **CAMS — Copernicus Atmosphere Monitoring Service**, accessed via the [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api). Weather: [Open-Meteo Weather API](https://open-meteo.com/). Both require attribution under CC-BY 4.0 (see Licence & data terms); no API key is used.
 
 ## Changelog
+
+### v1.0.1 — 2026-12-10
+
+Timeline presentation fix (reported: at 01:53 IST the Data sheet visibly ran to Dec 10 23:00 / Dec 11 23:00).
+
+- Verified the boundary itself was already correct in Excel: latest observed 2026-12-10 01:00, first forecast 02:00, series stops at 01:00; no analysis cell used a future hour.
+- Fixed presentation so future rows cannot be mistaken for data: `tblAQ` filter preset to `IsObserved = 1`, forecast rows hidden and greyed (`$G2=0` conditional formatting) — as opened, Data ends at the latest observed hour (230 forecast rows hidden, verified over COM; counts/formulas unaffected).
+- Chart series ranges (`rngTime`/`rngPM` and the line chart) now end at the build-time observed extent (row 187 = 2026-12-10 01:00) instead of the full 192-row window, so the time axis no longer extends into tonight's forecast hours.
+- Rebuilt 01:53 IST; numbers unchanged (same observed boundary). Reconciliation re-run: PASS vs `snapshots/aq_20261210.csv`.
 
 ### v1.0.0 — 2026-12-10
 

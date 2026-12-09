@@ -28,6 +28,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Si
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.filters import AutoFilter, FilterColumn, Filters
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -535,6 +536,20 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
                 c.number_format = "0.0"
     last = len(rows) + 1
     add_table(dat, "tblAQ", f"A1:M{last}")
+    # Timeline presentation: the table filter is preset to IsObserved = 1
+    # and forecast rows are hidden + greyed, so the sheet as opened ends at
+    # the latest observed hour — future-dated rows (e.g. tonight 23:00 when
+    # it is 02:00) cannot be mistaken for data. COUNTIF/INDEX windows still
+    # see hidden rows; clearing the filter reveals them (greyed).
+    dat.tables["tblAQ"].autoFilter = AutoFilter(
+        ref=f"A1:M{last}",
+        filterColumn=[FilterColumn(colId=6, filters=Filters(filter=["1"]))])
+    for i, r0 in enumerate(rows, start=2):
+        if r0["IsObserved"] == 0:
+            dat.row_dimensions[i].hidden = True
+    dat.conditional_formatting.add(f"A2:M{last}", FormulaRule(
+        formula=["$G2=0"], fill=PatternFill("solid", fgColor="EDEDED"),
+        font=Font(color="8A8A8A", italic=True)))
     widths = [12, 17, 12, 8, 10, 11, 12, 10, 10, 10, 10, 8, 10]
     for j, w_ in enumerate(widths, start=1):
         dat.column_dimensions[get_column_letter(j)].width = w_
@@ -854,9 +869,12 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     # refuse the file (it stores spill names as _xlfn.ANCHORARRAY(ref)),
     # and this build does not spill dynamic arrays at all, so the series
     # block is a fixed 192-row window of per-row formulas and the names
-    # are plain ranges.
-    wb.defined_names.add(DefinedName(name="rngTime", attr_text=f"Analysis!${cl(day_col)}$18:${cl(day_col)}${series_last}"))
-    wb.defined_names.add(DefinedName(name="rngPM", attr_text=f"Analysis!${cl(day_col + 1)}$18:${cl(day_col + 1)}${series_last}"))
+    # are plain ranges. The chart/name ranges end at the build-time
+    # observed extent (17 + obs_count) so the time axis stops at the
+    # latest observed hour instead of running into tonight's forecast
+    # hours (e.g. axis to 23:00 when built at 02:00).
+    wb.defined_names.add(DefinedName(name="rngTime", attr_text=f"Analysis!${cl(day_col)}$18:${cl(day_col)}${17 + obs_count}"))
+    wb.defined_names.add(DefinedName(name="rngPM", attr_text=f"Analysis!${cl(day_col + 1)}$18:${cl(day_col + 1)}${17 + obs_count}"))
     wb.defined_names.add(DefinedName(name="rngRankCity", attr_text=f"Analysis!${cl(corr_col + 1)}$17:${cl(corr_col + 1)}${16 + n_cities}"))
     wb.defined_names.add(DefinedName(name="rngRankVal", attr_text=f"Analysis!${cl(corr_col + 2)}$17:${cl(corr_col + 2)}${16 + n_cities}"))
     wb.defined_names.add(DefinedName(name="RefreshStamp", attr_text="Dashboard!$F$3"))
@@ -1012,8 +1030,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     line.x_axis.title = "Time (IST)"
     line.x_axis.tickLblSkip = 24
     line.x_axis.tickMarkSkip = 24
-    data = Reference(ana, min_col=day_col + 1, min_row=17, max_row=series_last)
-    cats_ref = Reference(ana, min_col=day_col, min_row=18, max_row=series_last)
+    data = Reference(ana, min_col=day_col + 1, min_row=17, max_row=17 + obs_count)
+    cats_ref = Reference(ana, min_col=day_col, min_row=18, max_row=17 + obs_count)
     line.add_data(data, titles_from_data=True)
     line.set_categories(cats_ref)
     s0 = line.series[0]
