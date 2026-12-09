@@ -49,6 +49,22 @@ try {
             $tmp.Close($false)
         }
 
+        # Refresh log row (best-effort: never fail a refresh over the log).
+        try {
+            $logWs = $wb.Worksheets.Item("RefreshLog")
+            $tbl = $ws.ListObjects("tblAQ")
+            $obsRange = $tbl.ListColumns.Item("IsObserved").Range
+            $lr = $logWs.ListObjects("tblRefreshLog").ListRows.Add()
+            $lr.Range.Item(1, 1).Value2 = Get-Date
+            $lr.Range.Item(1, 1).NumberFormat = "yyyy-mm-dd hh:mm:ss"
+            $lr.Range.Item(1, 2).Value2 = $tbl.ListRows.Count
+            $lr.Range.Item(1, 3).Value2 = $xl.WorksheetFunction.CountIf($obsRange, 1)
+            $lr.Range.Item(1, 4).Value2 = $tbl.ListRows.Count - $xl.WorksheetFunction.CountIf($obsRange, 1)
+            $lr.Range.Item(1, 5).Value2 = "refresh.ps1 (Power Query)"
+        } catch {
+            Write-Warning "Refresh log append skipped: $($_.Exception.Message)"
+        }
+
         $wb.Save()
         Write-Host "Refreshed $Workbook; snapshot -> $snapshot"
     } finally {

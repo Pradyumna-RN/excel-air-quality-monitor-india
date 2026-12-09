@@ -8,64 +8,65 @@
 
 **Stack:** Python (API → Excel) · Power Query M (in-Excel refresh path) · Excel tables, formulas and charts
 
-**Deliverables:** `AirQuality.xlsx` (live formulas) · `AirQuality_values.xlsx` (values-only snapshot) · `queries.m` (all M code) · `refresh.ps1`
+**Deliverables:** `AirQuality.xlsx` (live formulas) · `AirQuality_values.xlsx` (values-only snapshot) · `queries.m` (all M code) · `refresh.ps1` · [Dashboard PDF](media/dashboard.pdf) (one page, no Excel needed)
+
+![Dashboard city selector changing the chart](media/dashboard-selector.gif)
+
+*The city selector (`Dashboard!C3`) driving the observed PM2.5 series — the same switch that recalculates correlations, day/night and weekday blocks on Analysis.*
 
 ---
 
-## TL;DR: the five findings
+## TL;DR: the findings
 
-1. **Two cities carry almost all the pollution load.** Kolkata averages **139.8 µg/m³ PM2.5** and Delhi **119.9**, against Mumbai 51.9, Chennai 31.9 and Bengaluru 20.8. Kolkata spent **91.7%** of observed hours above US AQI 150; Delhi **79.7%**; Mumbai **58.9%**. Chennai and Bengaluru never crossed 150.
-2. **The worst air is an evening problem, but "evening" differs by city.** Pooled across all cities the dirtiest hour is **22:00**. Per city the peaks are Delhi **08:00**, Kolkata **22:00**, Mumbai **17:00**, Bengaluru **07:00**, Chennai **23:00** — so a single city-wide "peak hour" policy would miss in every city.
-3. **Wind is the most reliable weather signal.** Delhi's PM2.5 correlates **−0.57** with wind speed: more ventilation, less pollution. The relationship is slightly *stronger* with a **12-hour lag (−0.61)** than instantaneously, which fits pollution accumulating and then dispersing rather than dispersing as it forms.
-4. **Humidity moves with pollution; temperature barely does.** Delhi PM2.5 vs relative humidity is **+0.63** (strong), vs temperature only **−0.18** (very weak). Moist, still air keeps particulates suspended.
-5. **Bengaluru is the clean control.** 20.8 µg/m³ average, latest US AQI 87 ("Moderate"), zero hours above 150 — a useful comparison case for what the other four could look like.
+1. **Kolkata is the worst city by a wide margin — and Delhi is second.** Kolkata averages **149.1 µg/m³ PM2.5** and spent **100% of its 170 observed hours above US AQI 150** this week; Delhi averages 111.2 (75.9% of hours above 150). Mumbai (49.8), Chennai (35.4) and Bengaluru (22.7) never come close; Chennai and Bengaluru recorded **zero** hours above 150.
+   **So what:** clean-air attention, advisories and monitoring effort belong in Kolkata and Delhi first. A five-city average (73.6 µg/m³) hides this — it is pulled up by two cities and down by three clean ones.
 
-Everything is measured on observed hours only (forecast hours are excluded everywhere), and cities are ranked on **average PM2.5 concentration**, not averaged AQI.
+2. **Pollution peaks in the evening on average, but the peak hour is city-specific.** Pooled across cities the dirtiest hour is **22:00 IST**. Per city: Delhi **08:00**, Kolkata **22:00**, Mumbai **13:00**, Bengaluru **07:00**, Chennai **23:00**.
+   **So what:** a single national "rush-hour pollution" advisory would be mistimed in every city. Time city advisories to each city's own peak (Delhi mornings, Kolkata late evenings).
+
+3. **Wind matters most; humidity is the co-signal; temperature barely moves.** For Delhi, PM2.5 correlates **−0.49** with wind speed, **+0.67** with relative humidity and only **−0.16** with temperature. The wind relationship strengthens with a **12-hour lag (−0.57)** — yesterday's ventilation predicts today's dirtiness about as well as this hour's.
+   **So what:** low wind + high humidity is the stagnation combination to watch, and wind *forecasts* are usable a day ahead as an early-warning input. (Association in modelled data, not proof of causation.)
+
+The same three findings, computed from the workbook's own cells, are printed in the **Findings panel on the Dashboard** (column I) so the dashboard carries its conclusion with it.
 
 ---
 
 ## KPI snapshot
 
-Snapshot: `snapshots/aq_20261209.csv` · 1,080 rows (5 cities × 216 h) · 960 observed, 120 forecast · latest observed hour 2026-12-09 23:00 IST.
+Snapshot: `snapshots/aq_20261210.csv` · 1,080 rows (5 cities × 216 h) · 850 observed, 230 forecast · latest observed hour 2026-12-10 01:00 IST (build 01:48 IST).
 
 | Metric | Value |
 |---|---|
 | Cities tracked | 5 (Delhi, Kolkata, Mumbai, Bengaluru, Chennai) |
-| Observed city-hours | 960 |
-| Avg PM2.5, all cities | 72.8 µg/m³ |
-| Dirtiest city (avg PM2.5) | Kolkata — 139.8 µg/m³ |
-| Cleanest city (avg PM2.5) | Bengaluru — 20.8 µg/m³ |
-| Observed hours above US AQI 150 | 442 of 960 (46.0%) |
-| Worst latest reading | Kolkata — US AQI 214, "Very unhealthy" |
-| Highest single-hour PM2.5 | Delhi — 218.4 µg/m³ (2026-12-02 00:00) |
+| Observed city-hours | 850 |
+| Avg PM2.5, all cities | 73.6 µg/m³ |
+| Dirtiest city (avg PM2.5) | Kolkata — 149.1 µg/m³ |
+| Cleanest city (avg PM2.5) | Bengaluru — 22.7 µg/m³ |
+| Observed hours above US AQI 150 | 388 of 850 (45.6%) |
+| Worst latest reading | Kolkata — US AQI 209, "Very unhealthy" |
+| Highest single-hour PM2.5 | Delhi — 248.7 µg/m³ (2026-12-06 08:00, US AQI 258) |
 | Pooled peak hour | 22:00 |
 
 | City | Avg PM2.5 | Latest PM2.5 | Latest US AQI | Category | Hours >150 | % above | Worst hour |
 |---|---|---|---|---|---|---|---|
-| Kolkata | **139.8** | 160.2 | 214 | Very unhealthy | 176 | 91.7% | 22:00 |
-| Delhi | 119.9 | 84.8 | 141 | Unhealthy for sensitive groups | 153 | 79.7% | 08:00 |
-| Mumbai | 51.9 | 56.1 | 104 | Unhealthy for sensitive groups | 113 | 58.9% | 17:00 |
-| Chennai | 31.9 | 51.8 | 112 | Unhealthy for sensitive groups | 0 | 0.0% | 23:00 |
-| Bengaluru | 20.8 | 35.9 | 87 | Moderate | 0 | 0.0% | 07:00 |
+| Kolkata | **149.1** | 149.0 | 209 | Very unhealthy | 170 | 100.0% | 22:00 |
+| Delhi | 111.2 | 81.3 | 149 | Unhealthy for sensitive groups | 129 | 75.9% | 08:00 |
+| Mumbai | 49.8 | 57.5 | 112 | Unhealthy for sensitive groups | 89 | 52.4% | 13:00 |
+| Chennai | 35.4 | 51.2 | 116 | Unhealthy for sensitive groups | 0 | 0.0% | 23:00 |
+| Bengaluru | 22.7 | 36.8 | 88 | Moderate | 0 | 0.0% | 07:00 |
 
 ---
 
 ## The findings in detail
 
-### 1. Kolkata and Delhi dominate; the gap is not small
-Kolkata's weekly average (139.8 µg/m³) is nearly **7×** Bengaluru's (20.8) and roughly 2.3× Mumbai's. In AQI terms Kolkata's latest hour was 214 ("Very unhealthy") while Bengaluru's was 87 ("Moderate"). Two of five cities account for **329 of the 442** observed hours above AQI 150.
+### 1. Kolkata has no clean hours this week; Delhi is a clear second
+Every one of Kolkata's 170 observed hours exceeded US AQI 150. Delhi exceeded it in 75.9% of hours. Together they contribute **299 of the 388** observed hours above 150 (77%). The other three cities combined contribute 89 — all of them Mumbai. Chennai and Bengaluru never crossed the line at all, which makes Bengaluru the natural "control" city: 22.7 µg/m³ average, latest AQI 88 ("Moderate").
 
-### 2. Timing is city-specific
-Delhi's dirtiest hour is the **morning (08:00)**; Mumbai's is the **evening rush (17:00)**; Kolkata peaks late at **22:00**; Chennai's is near midnight (**23:00**); Bengaluru's is early morning (**07:00**). Pooling hides all of this — the pooled peak at 22:00 is driven by Kolkata and Chennai. Delhi's day/night split is **110.8 µg/m³ (day) vs 128.9 (night)**: the city does not clean up overnight.
+### 2. Timing is a per-city property
+The pooled 22:00 peak is an average of incompatible patterns: Delhi peaks at **08:00**, Mumbai at **13:00**, Kolkata at **22:00**, Chennai at **23:00**, Bengaluru at **07:00**. Delhi also does not clear overnight: day average 103.4 µg/m³ vs night 118.8. Any intervention timed by a national clock (e.g. "evening rush") misses Delhi's morning peak and Mumbai's early-afternoon peak entirely.
 
-### 3. Wind is the lever; the 12-hour lag is the useful one
-Delhi correlations: wind speed **−0.57**, relative humidity **+0.63**, temperature **−0.18**. Lagged wind correlations are **−0.57 (0 h) → −0.56 (3 h) → −0.57 (6 h) → −0.61 (12 h)**: yesterday's wind is at least as informative as this hour's. That is a hint (not proof) that ventilation forecasts could be used a day ahead.
-
-### 4. Humidity, not heat, tracks pollution
-A +0.63 correlation with relative humidity, against −0.18 with temperature, points at still, moist air trapping particulates rather than temperature itself driving concentrations. This is association on one week of one city's data, not a causal model.
-
-### 5. Bengaluru shows what "clean" looks like here
-20.8 µg/m³ average and no hours above AQI 150 over the week. It is the natural control when asking what policy or geography separates it from the other four.
+### 3. Air moves with wind and humidity, not temperature
+Delhi correlations over the week: wind **−0.49**, humidity **+0.67**, temperature **−0.16**. Lagged wind correlations: **−0.49 (0 h) → −0.51 (3 h) → −0.52 (6 h) → −0.57 (12 h)**. The 12-hour lead being the strongest is consistent with pollution accumulating under calm conditions and being ventilated later, and it is the practically useful version: tomorrow's wind forecast carries signal about tomorrow's PM2.5. Humidity's +0.67 with temperature's −0.16 points at still, moist air (stagnation, hygroscopic growth) rather than heat itself. One week, one city at a time — these are screening signals, not a causal model.
 
 ---
 
@@ -73,10 +74,10 @@ A +0.63 correlation with relative humidity, against −0.18 with temperature, po
 
 | # | Recommendation | Evidence | Trade-off / next step |
 |---|---|---|---|
-| 1 | **Target Kolkata and Delhi first.** Any monitoring, advisory or enforcement capacity should go to the two cities with 80–92% of hours above AQI 150 before the others. | Kolkata 91.7%, Delhi 79.7% of observed hours >150 | Concentrating effort leaves Mumbai (58.9%) under-served; treat Mumbai as the next tier rather than ignoring it. |
-| 2 | **Time advisories per city, not centrally.** Delhi morning, Mumbai evening rush, Kolkata late evening, Chennai near midnight, Bengaluru early morning. | Per-city worst hours 08:00 / 17:00 / 22:00 / 23:00 / 07:00 | Hour-of-week patterns here come from 7 days; confirm over several weeks before hard-coding schedules. |
-| 3 | **Use wind forecasts as an early-warning input.** Pair tomorrow's wind with today's PM2.5; the 12-hour lag (−0.61) is as strong as the instantaneous one. | Delhi wind r −0.57 at 0 h, −0.61 at 12 h | Correlation ≠ causation, and one week of one city is thin; validate across cities and seasons. |
-| 4 | **Treat humidity as a co-signal for stagnation episodes.** High RH plus low wind is the combination to watch. | RH +0.63, wind −0.57 (Delhi) | Humid days are also hazy for other reasons (fog, hygroscopic growth), so this flags risk, it does not attribute it. |
+| 1 | **Target Kolkata and Delhi first.** Monitoring, advisory and enforcement capacity should go to the two cities carrying 77% of above-threshold hours before the others. | Kolkata 100.0%, Delhi 75.9% of observed hours >150 | Mumbai (52.4%) is under-served if treated as "fine"; treat it as the next tier, not as clean. |
+| 2 | **Time advisories per city, not centrally.** Delhi morning (08:00), Mumbai early afternoon (13:00), Kolkata late evening (22:00), Chennai late night (23:00), Bengaluru early morning (07:00). | Per-city worst hours above | Peak hours here come from 7 observed days; confirm across several weeks before hard-coding schedules. |
+| 3 | **Use wind forecasts as an early-warning input.** Pair tomorrow's wind with today's PM2.5; the 12-hour lag (−0.57) is stronger than the instantaneous correlation. | Delhi wind r −0.49 at 0 h, −0.57 at 12 h | Correlation ≠ causation, one week of one city is thin; validate across cities and seasons before operationalising. |
+| 4 | **Treat humidity as a co-signal for stagnation episodes.** High RH plus low wind is the combination to watch. | RH +0.67, wind −0.49 (Delhi) | Humid hours are also hazy for other reasons (fog, particle water uptake), so this flags risk without attributing it. |
 | 5 | **Screen with this, decide with monitors.** Use the grid model to prioritise where and when, then confirm with CPCB station data before publishing health claims. | CAMS ~11 km modelled grid, not station readings | Station data costs money and time to obtain; the model is free and hourly but smooths local hotspots. |
 
 Every recommendation above is a screening judgement from one 7-day window of modelled data, not an enforcement decision.
@@ -89,43 +90,92 @@ Every recommendation above is a screening judgement from one 7-day window of mod
 |---|---|
 | ![Diurnal PM2.5 profile](media/hourly-profile.png) | ![Delhi time series](media/timeseries-delhi.png) |
 
-The workbook's Dashboard sheet drives the same views from formulas: a city selector (`C3`) and pollutant selector (`C4`) recalculate the selected-city correlations, day/night split, weekday profile, first-10-hour category check and the chart series. Verified over COM by switching the selector between Delhi, Mumbai and Bengaluru and confirming every dependent block recalculated.
+The Dashboard sheet (print-ready, one A3 landscape page — see [media/dashboard.pdf](media/dashboard.pdf)) carries:
+
+- **Selectors** — city in `C3`, pollutant in `C4` (the only unlocked cells besides the refresh stamp `F3`; the sheet is otherwise protected, no password — Review > Unprotect Sheet).
+- **KPI tiles** — worst/cleanest city, cross-city average, hours above 150, plus the data-status flag (`F4`).
+- **City summary table** with the per-city threshold (default 150) beside each city; latest AQI above threshold is flagged red *and* remains a printed number.
+- **How to read this dashboard** panel (I4:L8) — selectors, observed-only rule, red-flag meaning, US AQI note, STALE meaning.
+- **US AQI legend** (I11:L20) — EPA category colours with ranges and health meanings, always labelled so colour is never the only signal.
+- **Findings panel** (I22:L22+) — the three conclusions above, computed from this build's cells.
+- **2 charts** — selected-city series over time and the city ranking, both with units on their axes.
+
+Verified over COM in desktop Excel by switching the selector between Delhi, Mumbai, Bengaluru and (in the six-city edge test) Hyderabad, confirming correlations, day/night split and chart series all recalculated, and that locked cells refuse edits while the selectors accept them.
+
+### Dashboard hygiene
+
+- Colour-blind-safe sequential scales (pale blue → sand → vermillion, Okabe–Ito family) for the hour grid and PM2.5 colour scales — never red/green only, and every cell prints its number. The AQI legend necessarily uses the standard EPA colours, always paired with word + range.
+- Consistent number formats (`0.0` µg/m³, `0` AQI/hours, `0.0%`, `00":00"` worst hour, `yyyy-mm-dd hh:mm` timestamps), units on chart axes and KPI tiles.
+- Analysis and Dashboard are sheet-protected (no password); Config stays editable because thresholds and coordinates are inputs. On Analysis, the helper/series columns are **grouped** (outline button above column L) so they can be collapsed without being deleted.
+- Print layout: Dashboard fits one A3 landscape page (`fitToWidth=1`, `fitToHeight=1`, print area `A1:L85`, repeated title rows, header/footer with source line). PDF export in `media/dashboard.pdf`.
 
 ---
 
 ## The workbook
 
-`AirQuality.xlsx` — 5 sheets:
+`AirQuality.xlsx` — 6 sheets:
 
 | Sheet | Contents |
 |---|---|
-| **README** | Question, sources/attribution, the modelled-data caveat, refresh instructions, assumptions, limitations, data dictionary |
+| **README** | Question, sources/attribution, data terms, the modelled-data caveat, refresh instructions, assumptions, limitations, data dictionary |
 | **Config** | `tblCities` (City, Lat, Lon, Threshold, Hours) and `tblAQI` (US AQI breakpoints) |
 | **Data** | `tblAQ` — 1,080 rows × 13 columns, the hourly city panel |
 | **Analysis** | `tblStats` (per-city averages/counts), 24-hour city grid, correlations + lagged correlations, city ranking, day/night and weekday profiles, category check, selected-city chart series, and a Checks block |
-| **Dashboard** | KPI tiles, city/pollutant selectors, city summary table with threshold conditional formatting, and 2 charts |
+| **Dashboard** | KPI tiles, selectors, city summary with threshold flags, how-to-read panel, AQI legend, findings panel, 2 charts, hour-of-day heatmap |
+| **RefreshLog** | `tblRefreshLog` — one row per builder run (time IST, rows, observed, forecast), backed by `refresh_log.csv` |
 
 Formula conventions used throughout:
 
 - Every analysis formula filters `tblAQ[IsObserved] = 1`, so forecast hours never enter a result.
-- `Config!tblCities[Threshold]` (150 US AQI) drives both the "hours above" counts and the Dashboard's red highlight.
+- `Config!tblCities[Threshold]` (150 US AQI) drives both the "hours above" counts and the Dashboard's red flag — edit it and every dependent number updates (tested: Delhi 150→100 moved its count 129→170 with no other edits).
 - Ranking is `LARGE` + `INDEX/MATCH` on `tblStats[AvgPM25]`; correlations and the chart series use `INDEX` windows driven by helper cells (selected city, first row, observed-hour count).
+- Layout is derived from the city list: adding a city to the config regenerates the hour grid, ranking, summary and heatmap columns with no manual formula edits (tested with a sixth city — see Edge cases).
 - The values workbook is the same workbook with every formula frozen to its computed result.
 
-### Checks (Analysis!A48:C57, also computed live in Excel)
+### Checks (Analysis!A48:C59, also computed live in Excel)
 
 | Check | Result |
 |---|---|
 | Cities loaded | OK (5) |
 | Rows per city (min) | 216 |
 | Total rows | 1,080 |
-| Observed rows | 960 |
-| Forecast rows | 120 |
+| Observed rows | 850 |
+| Forecast rows | 230 |
 | Null PM2.5 among observed | 0 |
-| Latest observed time | 2026-12-09 23:00 IST |
-| Stale flag (`RefreshStamp - latest observed > 3 h`) | OK |
+| Latest observed time | 2026-12-10 01:00 IST |
+| Stale flag | OK |
+| Coordinates sane (India bbox) | OK |
+| Refresh age | 0.0 h |
 
-`AirQuality.xlsx` was opened in desktop Excel, fully recalculated, and audited cell-by-cell: **0 error cells** across Analysis and Dashboard, 2 charts present, both named chart ranges resolve, and `AirQuality_values.xlsx` opens with matching numbers.
+`AirQuality.xlsx` was opened in desktop Excel, fully recalculated and audited: **0 error cells** across all sheets, 2 charts present with correct titles/series, both named chart ranges resolve, the RefreshLog table resolves, and `AirQuality_values.xlsx` opens with matching numbers.
+
+### Build notes (why the formulas look the way they do)
+
+Hand-written OOXML must match what Excel itself serialises, or Excel refuses to open the file or returns `#NAME?`. Verified one failure at a time over COM, and fixed in `src/build_workbook.py`:
+
+- Dynamic-array functions need `_xlfn.` prefixes in XML (`_xlfn.XLOOKUP`, `_xlfn._xlws.FILTER`, `_xlfn.MAXIFS`, `LET` parameters as `_xlpm.x`); unprefixed `LET`/`FILTER`/`MAP`/`LAMBDA` make the file unopenable.
+- Spill references are stored as `_xlfn.ANCHORARRAY(ref)`, never `ref#` — and this Excel build does not spill dynamic arrays at all, so the design uses classic `LARGE`/`INDEX` windows instead of `SORTBY`/`FILTER` spills.
+- A worksheet-level `autoFilter` on top of a table, table structured references inside conditional-formatting formulas, a table header under a merged title cell, and `[@Col]` shorthand (must be `[[#This Row],[Col]]`) each independently make Excel refuse the file.
+- The distinct-city check needs `ROUND(...,6)`: the floating-point count is `5.000000000000001`, which `= 5` evaluates FALSE.
+
+---
+
+## Edge cases tested
+
+All tests run 2026-12-10 against disposable copies of the project; the shipped 5-city workbook was verified separately (above). Procedures that can be re-run are in `src/build_workbook.py` env hooks (`AQ_NOW_IST`) and `src/reconcile.py`.
+
+| # | Edge case | Method | Result |
+|---|---|---|---|
+| E1 | **Internet off / API unreachable** | Copied project, pointed the builder at a dead proxy (`http://127.0.0.1:9`), ran it | **PASS** — builder exits 1 with "API fetch failed… Existing workbooks left untouched"; both `.xlsx` files byte-identical afterwards (hash-checked). In Excel, an aged refresh stamp shows **STALE** (E5) instead of silently presenting old numbers. |
+| E2 | **Sixth city added** | Added Hyderabad (17.3850, 78.4867, 150) to the city config only, rebuilt the copy | **PASS** — `tblCities`/`tblAQ` grow to 6 cities × 216 h (1,296 rows), `tblStats`, ranking (Hyderabad 4th, 42.3 µg/m³), hour grid (new column, blocks shift right), dashboard summary (6th row) and city dropdown (`Config!$A$2:$A$7`) all update with **no manual formula edits**; live file recalculates with 0 errors and selecting Hyderabad recalculates its correlations. |
+| E3 | **Just after midnight IST** | Rebuilt a copy with `AQ_NOW_IST="2026-12-10 00:07"` | **PASS** — max observed time 2026-12-10 00:00, first forecast 01:00; 169 observed + 47 forecast per city; Delhi hour-0 count = 8 (Dec 3–10), other hours 7; 24×6 hour grid fully populated; weekday block gains Thursday (n=26). (The shipped build at 01:48 naturally exercises the same boundary.) |
+| E4 | **Deliberately wrong coordinate** | (a) Set Chennai lat to 0.0 in a copy and rebuilt; (b) set `Config!B6` to 0 in Excel on a copy | **PASS** — (a) builder refuses: "coordinate(s) outside India bounding box… Chennai (lat=0.0…)", exit 1, outputs untouched. (b) Excel Checks `Coordinates sane` flips to **BAD COORDS** (red), restoring the value flips it back to OK. Note 0,0 still *returns API data* (Gulf of Guinea) — which is why the check exists. |
+| E5 | **Stale stamp (failed refresh)** | On a copy in Excel, set `RefreshStamp` back 2 days and recalculated | **PASS** — Dashboard `F4` = STALE, Analysis stale check = STALE, refresh age = 48.0 h; restoring the stamp returns OK. The age-vs-`NOW()` trigger is what fires when both stamp and data are old together. |
+| E6 | **Threshold edit flows through** | On a copy in Excel, changed Delhi's threshold 150→100 | **PASS** — Delhi hours-above 129→170, KPI total 388→429, no other edits. |
+| E7 | **Selector + protection** | COM: locked Analysis cell edit; switched Dashboard city Delhi→Mumbai→Delhi | **PASS** — locked edit blocked; unlocked `C3` accepted and correlations/day-night recalculated (Mumbai wind r = +0.20); `F3` left unlocked so a Power Query refresh can write the stamp. |
+| E8 | **Independent reconciliation** | `python src/reconcile.py` — recomputes every city's avg PM2.5, hours above threshold and share above threshold from `snapshots/aq_20261210.csv` alone (stdlib csv) and diffs against `AirQuality_values.xlsx` | **PASS — verified against `snapshots/aq_20261210.csv` via `src/reconcile.py` on 2026-12-10: all 5 cities match** (e.g. Delhi avg 111.2147, above 129, share 0.7588; Kolkata 149.1347, 170, 1.0000 — exact to 4 decimals). |
+
+Known limitation surfaced by E2: adding a city **in Excel alone** (new `tblCities` row + Power Query refresh) updates the Data layer, but the Analysis/Dashboard scaffold is generated per configured city count — run the builder after changing the city list. See Known issues.
 
 ---
 
@@ -136,30 +186,38 @@ Formula conventions used throughout:
 ├── AirQuality.xlsx            # live workbook (formulas)
 ├── AirQuality_values.xlsx     # values-only snapshot
 ├── queries.m                  # every Power Query, connection-only functions documented
-├── refresh.ps1                # optional unattended refresh + CSV snapshot (COM)
+├── refresh.ps1                # optional unattended refresh + CSV snapshot + log row (COM)
+├── refresh_log.csv            # one row appended per builder run (feeds RefreshLog sheet)
 ├── requirements.txt
+├── LICENSE                    # MIT (code + workbook; NOT the data — see Licence & data terms)
+├── .gitignore
 ├── src/
-│   └── build_workbook.py      # API fetch -> both workbooks -> snapshot -> media charts
+│   ├── build_workbook.py      # API fetch -> both workbooks -> snapshot -> media charts/GIF
+│   └── reconcile.py           # independent CSV-vs-workbook reconciliation (exit 0 = match)
 ├── snapshots/
-│   └── aq_20261209.csv        # values-only CSV of tblAQ for the history layer
+│   ├── aq_20261209.csv
+│   └── aq_20261210.csv        # values-only CSV of tblAQ for the history layer
 └── media/
     ├── city-ranking.png
     ├── hourly-profile.png
-    └── timeseries-delhi.png
+    ├── timeseries-delhi.png
+    ├── dashboard-selector.gif # selector cycling through the cities
+    └── dashboard.pdf          # one-page Dashboard export (A3 landscape)
 ```
 
 ## Reproduce
 
 ```bash
 pip install -r requirements.txt
-python src/build_workbook.py
+python src/build_workbook.py     # fetch APIs -> workbooks + snapshot + media + refresh log row
+python src/reconcile.py          # independent check of the result (should print PASS)
 ```
 
-That single command fetches both APIs, then rewrites `AirQuality.xlsx`, `AirQuality_values.xlsx`, the dated CSV snapshot and the three PNGs. There is no API key: both endpoints are public and rate-limited, not authenticated.
+There is no API key: both endpoints are public and rate-limited, not authenticated (free tier limits in Licence & data terms). `AQ_NOW_IST="2026-12-10 00:07"` pins the observed/forecast boundary — used by edge test E3.
 
 **In-Excel refresh (optional):** paste each block from `queries.m` into Power Query → Advanced Editor once, loading `AQ_Hourly` to `tblAQ` on Data and `RefreshStamp` to `Dashboard!F3`; `Data > Refresh All` then works natively in desktop Excel. Function queries (`fnAirQuality`, `fnWeather`) and `qNow` stay connection-only — the Formula.Firewall privacy level is set to *ignore* for this workbook (mixing the `tblCities` workbook table with web sources), a deliberate choice recorded in the README sheet.
 
-**Unattended (optional):** `refresh.ps1` refreshes a wired workbook via COM and writes a values-only CSV to `snapshots/`. It requires Excel installed, the PC on, the queries wired in, and background refresh turned off for the two loading queries — test it once by hand before scheduling.
+**Unattended (optional):** `refresh.ps1` refreshes a wired workbook via COM, writes a values-only CSV to `snapshots/`, and appends a RefreshLog row (best-effort). It requires Excel installed, the PC on, the queries wired in, and background refresh turned off for the two loading queries — test it once by hand before scheduling. The RefreshLog sheet/table (`tblRefreshLog`, backed by `refresh_log.csv`) records each builder/`refresh.ps1` run so timer gaps are visible instead of inferred from a single stamp.
 
 ---
 
@@ -175,6 +233,8 @@ That single command fetches both APIs, then rewrites `AirQuality.xlsx`, `AirQual
 | Ranking | Average observed PM2.5 per city (AQI is non-linear and not additive) |
 | Threshold | 150 US AQI, editable per city in `tblCities[Threshold]` |
 | Lag correlation | Correlation of PM2.5 at t+L with wind at t, for L = 0, 3, 6, 12 h |
+| Stale | Refresh stamp differs from latest observed hour by >3 h, **or** stamp age (`NOW() − RefreshStamp`) >3 h |
+| Coordinates sane | All `tblCities` lat/lon inside India bbox lat 6–38, lon 68–98 |
 
 ## Caveats
 
@@ -185,10 +245,48 @@ That single command fetches both APIs, then rewrites `AirQuality.xlsx`, `AirQual
 - **Correlation, not causation.** Weather correlations are one week of one city at a time; the selected-city selector recomputes them, and they move with the city chosen.
 - **Refresh paths differ.** The shipped workbooks are generated by Python from the live APIs; in-Excel refresh needs `queries.m` pasted once. Neither path works in Excel for the web.
 
+## Known issues
+
+- **Timers only work while the file is open.** Excel's refresh-on-open / "refresh every N minutes" and `refresh.ps1` both need desktop Excel on a powered-on PC; there is no server-side schedule. The RefreshLog is the evidence trail — gaps in it are missed refreshes, by design visible.
+- **CAMS values can be revised.** The model analysis for a past hour can change between fetches. Snapshots therefore dedupe newest-wins (`AQ_History`), and two refreshes of the same hour may legitimately differ slightly.
+- **Adding cities needs a rebuild.** The city list lives in `src/build_workbook.py` (`CITIES`, which writes `tblCities`). Adding a row in `tblCities` + refreshing Power Query updates Data, but the Analysis/Dashboard scaffold (hour-grid columns, ranking rows) is generated for the configured count — re-run the builder after changing the list. Tested with a sixth city (E2).
+- **Fixed 192-row chart window.** The selected-city series is a 192-row per-row formula block (max observed hours for `past_days=7`). Lengthening the window in `queries.m`/builder requires enlarging that block; values beyond the window silently stop charting (the Checks block counts would still be right).
+- **No dynamic-array spills.** The target Excel build does not spill `FILTER`/`SORTBY` results, so ranking/correlations use classic `LARGE`/`INDEX` windows (see Build notes). On Excel 365 the classic formulas still work; they are not the shortest form.
+- **Values workbook is a dated snapshot.** Its stale flag is frozen at build time by design; check its `RefreshStamp` date before quoting. The live workbook's flag is computed against `NOW()` and will (correctly) show STALE once the file is >3 h unrefreshed.
+- **One grid cell per city.** Lat/lon are city-centre points at 4 decimals; within-city variation (e.g. Delhi NCR extremes) is smoothed away by the ~11 km model grid.
+- **Sheet protection has no password.** It prevents accidents, not editing (Review > Unprotect Sheet). Thresholds/coordinate cells on Config are intentionally unprotected inputs.
+
+## Licence & data terms
+
+**Code and workbook: MIT** — see [LICENSE](LICENSE). You may reuse, modify and redistribute the workbook, queries and scripts under MIT.
+
+**The data is not under MIT.** Air-quality and weather values come from Open-Meteo's APIs under *their* terms, re-read 2026-12-10 ([open-meteo.com/en/terms](https://open-meteo.com/en/terms)):
+
+- The **free API is for non-commercial use only**, limited to **<10,000 calls/day** (5,000/hour, 600/minute). This project is non-commercial portfolio work and stays far under those limits (10 calls per build).
+- Data obtained through the API is provided under **CC-BY 4.0** with attribution. Air quality attribution: **CAMS — Copernicus Atmosphere Monitoring Service**, via the Open-Meteo Air Quality API; weather via the Open-Meteo Weather API. The Dashboard and README sheet carry this line.
+- Open-Meteo provides the data **without warranty** and disclaims liability for inaccuracies or losses from its use — consistent with the modelled-data caveat above.
+- **Commercial use requires Open-Meteo's paid API plans**, not this MIT licence. If you fork this for a commercial product, budget for a subscription and keep the CAMS/Open-Meteo attribution.
+
+In short: my licence covers my work; their terms govern their data. Do not redistribute the snapshot CSVs as if they were MIT-licensed data.
+
 ## Attribution
 
-Air quality: **CAMS — Copernicus Atmosphere Monitoring Service**, accessed via the [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api). Weather: [Open-Meteo Weather API](https://open-meteo.com/). Both are free for non-commercial use and require attribution; this line and the Dashboard caveat satisfy it. No API key is used.
+Air quality: **CAMS — Copernicus Atmosphere Monitoring Service**, accessed via the [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api). Weather: [Open-Meteo Weather API](https://open-meteo.com/). Both require attribution under CC-BY 4.0 (see Licence & data terms); no API key is used.
 
-## License
+## Changelog
 
-MIT — see [LICENSE](LICENSE).
+### v1.0.0 — 2026-12-10
+
+First release.
+
+- Live CAMS/Open-Meteo hourly panel for 5 Indian cities (7 d observed + 2 d forecast) in `AirQuality.xlsx`, plus values-only `AirQuality_values.xlsx`; all analysis filtered to observed hours, cities ranked on average PM2.5.
+- Dashboard with city/pollutant selectors, KPI tiles, threshold flags, **AQI legend, "How to read" panel and Findings panel**; 2 charts; colour-blind-safe scales; sheet protection (selectors/`F3` unlocked); one-page A3 print layout; `media/dashboard.pdf` export.
+- Power Query source (`queries.m`: `fnAirQuality`, `fnWeather`, `qNow`, `AQ_Hourly`, `RefreshStamp`, `AQ_History`) and COM refresh script (`refresh.ps1`) with refresh-log append.
+- **RefreshLog** sheet + `refresh_log.csv` (one row per builder run).
+- Checks block extended: coordinate sanity (India bbox) and refresh-age/STALE logic (`NOW()`-based, fires after offline/failed refreshes).
+- City-count-parameterised layout — adding a city to the config regenerates grid/ranking/summary/heatmap with no manual formula edits.
+- Edge-case suite (E1–E8) executed and documented, including offline failure, sixth city, just-after-midnight boundary, wrong coordinate, stale stamp, threshold edit, and independent reconciliation (`src/reconcile.py`, PASS vs `snapshots/aq_20261210.csv`).
+- Selector GIF (`media/dashboard-selector.gif`) and chart PNGs regenerated from the live build.
+- Licence clarity: MIT for code/workbook; Open-Meteo data terms (free non-commercial API, CC-BY 4.0) stated in README and workbook.
+
+The `.xlsx` files are attached to the GitHub Release for v1.0.0 (Excel files do not diff well in git — download the release asset for a clean copy).

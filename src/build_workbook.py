@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,7 +23,8 @@ from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.chart.axis import ChartLines
 from openpyxl.chart.series import DataPoint
 from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, FormulaRule
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.worksheet.page import PageMargins
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -59,11 +61,35 @@ BORDER = Border(left=thin, right=thin, top=thin, bottom=thin)
 
 
 def now_ist_naive() -> datetime:
+    # AQ_NOW_IST="2026-12-10 00:07" pins the observed/forecast boundary.
+    # Used by the just-after-midnight edge-case test (see README) and for
+    # reproducible rebuilds; unset in normal use.
+    pinned = os.environ.get("AQ_NOW_IST")
+    if pinned:
+        return datetime.fromisoformat(pinned)
     return datetime.now(IST).replace(tzinfo=None)
+
+
+# India bounding box (generous: mainland + islands). A swapped lat/lon or a
+# 0,0 "Gulf of Guinea" coordinate still returns plausible-looking API data,
+# so coordinates are validated before any fetch and again by the Excel
+# Checks block (tblCities is user-editable in the workbook).
+INDIA_LAT, INDIA_LON = (6.0, 38.0), (68.0, 98.0)
+
+
+def validate_cities():
+    bad = [f"{city} (lat={lat}, lon={lon})" for city, lat, lon, _t in CITIES
+           if not (INDIA_LAT[0] <= lat <= INDIA_LAT[1] and INDIA_LON[0] <= lon <= INDIA_LON[1])]
+    if bad:
+        raise SystemExit(
+            "Refusing to build: coordinate(s) outside India bounding box "
+            f"(lat {INDIA_LAT[0]:.0f}–{INDIA_LAT[1]:.0f}, lon {INDIA_LON[0]:.0f}–{INDIA_LON[1]:.0f}): "
+            + "; ".join(bad) + ". Fix CITIES in src/build_workbook.py / tblCities.")
 
 
 def fetch_rows() -> tuple[list[dict], datetime]:
     """Fetch AQ + weather per city, merge on hour, derive spec columns."""
+    validate_cities()
     now = now_ist_naive()
     rows: list[dict] = []
     for city, lat, lon, _thr in CITIES:
@@ -386,12 +412,13 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     lines = [
         ("Business question", "Which Indian cities have the worst air now and over the last 7 days, at which hours does it peak, and which weather conditions (wind, humidity, temperature) go with it?"),
         ("Sources & attribution", "Air quality: CAMS (Copernicus Atmosphere Monitoring Service) via the Open-Meteo Air Quality API. Weather: Open-Meteo Weather API. No API key required; follow both APIs' terms. Attribution line is on the Dashboard."),
+        ("Data terms & licence", "Code and workbook: MIT (LICENSE). The data is NOT under MIT: Open-Meteo's free API is for non-commercial use (under 10,000 calls/day) and its data is CC-BY 4.0 with CAMS/Open-Meteo attribution. Commercial use needs Open-Meteo's paid plan. Full terms in the repo README."),
         ("Data caveat (read first)", "Modelled data from an atmospheric model on a ~11 km grid — NOT official monitoring-station readings. AQI is the US scale (us_aqi), not India's national AQI. Do not mix the two scales."),
         ("How to refresh", "This file is generated from the live APIs by python src/build_workbook.py; run it again to refresh (it also rewrites AirQuality_values.xlsx and a CSV snapshot). For an in-Excel refresh, paste the queries in queries.m once (Power Query > Advanced Editor) and load AQ_Hourly to tblAQ and RefreshStamp to Dashboard!F3; Data > Refresh All then works natively in desktop Excel. Unattended: refresh.ps1 + Task Scheduler (PC on, Excel installed)."),
         ("How the workbook is wired", "Config holds tblCities + tblAQI. Data holds tblAQ from Power Query query AQ_Hourly (fnAirQuality x fnWeather joined on City+time, IsObserved = 1 up to current IST hour). Every Analysis formula filters IsObserved = 1, so forecast hours never enter a result. Dashboard selectors: City in C3, Pollutant in C4. Full M code: queries.m."),
         ("Assumptions", "Observed = model analysis values up to the current IST hour; later hours are forecast and excluded. Cities are ranked on average PM2.5 concentration, not averaged AQI (AQI is non-linear and reflects the worst pollutant at that hour). Threshold = 150 US AQI per city, editable in tblCities. Correlation is association, not causation. Formula.Firewall privacy is set to ignore for this workbook (workbook table + web source mix) — a deliberate choice."),
         ("Limitations", "Grid smooths local hotspots; a single grid cell represents each city. us_aqi can be driven by a pollutant other than PM2.5. Past window is past_days + forecast_days from the API (7 + 2 days here); longer history comes from snapshots/ via query AQ_History. Refresh-on-open/timer need desktop Excel and an open file; they do not work in Excel for the web."),
-        ("Checks", "Analysis rows 48-57: cities loaded, rows per city, observed vs forecast counts, null PM2.5, latest observed time, stale flag (=IF(RefreshStamp-LatestObserved>3/24,\"STALE\",\"OK\")). Dashboard cell F4 repeats the stale flag."),
+        ("Checks", "Analysis rows 48-59: cities loaded, rows per city, observed vs forecast counts, null PM2.5, latest observed time, coordinate sanity (India bbox lat 6-38, lon 68-98), refresh age and stale flag (STALE if the refresh stamp is >3 h older than the latest observed hour OR >3 h old vs now). Dashboard cell F4 repeats the stale flag. If the network is down a refresh fails loudly instead of presenting old numbers as current — the flags show STALE/BAD COORDS rather than silently wrong results."),
         ("Pitfalls avoided", "Function queries loaded connection-only · forecast hours never treated as observed · US AQI labels only · CAMS/Open-Meteo attribution kept · modelled-data caveat stated wherever results are shown."),
     ]
     r = 3
@@ -461,7 +488,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         else:
             h.value = sum(1 for r in rows if r["City"] == city)
         h.number_format = "0"
-    add_table(cfg, "tblCities", "A1:E6")
+    add_table(cfg, "tblCities", f"A1:E{1 + len(CITIES)}")
     cfg["G1"], cfg["H1"] = "Min", "Category"
     for c in ("G1", "H1"):
         cfg[c].font = Font(name="Calibri", bold=True, color="FFFFFF")
@@ -524,6 +551,20 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     ana.sheet_view.showGridLines = False
     ana.sheet_properties.tabColor = TEAL
     st = calc["stats"]
+    # Layout is derived from the city count, so adding a city to CITIES
+    # (which writes tblCities) regenerates every block — hour grid, ranking,
+    # dashboard summary and heatmap — with no manual formula edits. For the
+    # shipped 5 cities this resolves to the historical layout: city columns
+    # B:F, all-city avg G, correlations H:J, day/series L:M, helper N:O.
+    cl = get_column_letter
+    n_cities = len(CITIES)
+    city_last = 1 + n_cities            # last city column (F for 5 cities)
+    avg_col = n_cities + 2              # all-city average column (G)
+    corr_col = avg_col + 1              # Variable/Lag/Rank block starts (H)
+    day_col = corr_col + 4              # DayPart/series block starts (L)
+    helper_col = day_col + 2            # helper labels (N)
+    helper_val = helper_col + 1         # helper values (O)
+    hv3, hv4 = f"${cl(helper_val)}$3", f"${cl(helper_val)}$4"
     # tblStats A1:G6. This-row refs are written in the canonical form Excel
     # stores them in ([@City] shorthand is rewritten to [[#This Row],[City]];
     # the shorthand does not survive a file round-trip).
@@ -540,7 +581,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
             ana.cell(row=i, column=4, value='=IFERROR(tblStats[[#This Row],[HoursAbove]]/COUNTIFS(tblAQ[City],tblStats[[#This Row],[City]],tblAQ[IsObserved],1,tblAQ[us_aqi],"<>"),0)')
             ana.cell(row=i, column=5, value=f"=LET(t,MAXIFS(tblAQ[time],tblAQ[City],{row_ref},tblAQ[IsObserved],1),SUMIFS(tblAQ[pm2_5],tblAQ[City],{row_ref},tblAQ[time],t))")
             ana.cell(row=i, column=6, value=f"=LET(t,MAXIFS(tblAQ[time],tblAQ[City],{row_ref},tblAQ[IsObserved],1),SUMIFS(tblAQ[us_aqi],tblAQ[City],{row_ref},tblAQ[time],t))")
-            ana.cell(row=i, column=7, value=f"=INDEX($A$10:$A$33,MATCH(MAX(INDEX($B$10:$F$33,,MATCH({row_ref},$B$9:$F$9,0))),INDEX($B$10:$F$33,,MATCH({row_ref},$B$9:$F$9,0)),0))")
+            ana.cell(row=i, column=7, value=f"=INDEX($A$10:$A$33,MATCH(MAX(INDEX($B$10:${cl(city_last)}$33,,MATCH({row_ref},$B$9:${cl(city_last)}$9,0))),INDEX($B$10:${cl(city_last)}$33,,MATCH({row_ref},$B$9:${cl(city_last)}$9,0)),0))")
         else:
             s = st[city]
             ana.cell(row=i, column=2, value=s["avg"]); ana.cell(row=i, column=3, value=s["above"])
@@ -554,13 +595,14 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
             ana.cell(row=i, column=7).number_format = '00":00"'
         elif isinstance(st[city]["worst_hour"], (int, float)):
             ana.cell(row=i, column=7).number_format = '00":00"'
-    add_table(ana, "tblStats", "A1:G6")
+    add_table(ana, "tblStats", f"A1:G{1 + n_cities}")
 
-    # Selected-city helper block, N1:N4 — drives the correlations and the
-    # per-row chart series with classic INDEX windows (no spill needed).
-    ana["N1"] = "Selected-city helper"
-    ana["N1"].font = Font(name="Calibri", bold=True, color="FFFFFF", size=10)
-    ana["N1"].fill = PatternFill("solid", fgColor=TEAL)
+    # Selected-city helper block (cols N:O for 5 cities) — drives the
+    # correlations and the per-row chart series with classic INDEX windows
+    # (no spill needed). Grouped in the UI (outline button above col L).
+    ana.cell(row=1, column=helper_col, value="Selected-city helper")
+    ana.cell(row=1, column=helper_col).font = Font(name="Calibri", bold=True, color="FFFFFF", size=10)
+    ana.cell(row=1, column=helper_col).fill = PatternFill("solid", fgColor=TEAL)
     helpers = [
         ("Selected city", "=Dashboard!$C$3" if live else DEFAULT_CITY),
         ("First row in tblAQ", "=MATCH(Dashboard!$C$3,tblAQ[City],0)" if live else 1),
@@ -568,19 +610,19 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     ]
     for k, (label, value) in enumerate(helpers):
         row = 2 + k
-        ana.cell(row=row, column=14, value=label).font = Font(name="Calibri", size=10, color=GREY_TEXT)
-        c = ana.cell(row=row, column=15, value=value)
+        ana.cell(row=row, column=helper_col, value=label).font = Font(name="Calibri", size=10, color=GREY_TEXT)
+        c = ana.cell(row=row, column=helper_val, value=value)
         c.font = Font(name="Calibri", bold=True, size=10, color=NAVY)
         c.alignment = Alignment(horizontal="left")
 
-    # Hour grid A8:G33
-    section_title(ana, "A8:G8", "Average PM2.5 by hour of day — observed only (µg/m³)")
+    # Hour grid A8:(avg)33 — B..(city_last) cities, then all-city average
+    section_title(ana, f"A8:{cl(avg_col)}8", "Average PM2.5 by hour of day — observed only (µg/m³)")
     ana.row_dimensions[8].height = 20
     ana.cell(row=9, column=1, value="Hour")
     for j, (city, *_r) in enumerate(CITIES, start=2):
         ana.cell(row=9, column=j, value=city)
-    ana.cell(row=9, column=7, value="All-city avg")
-    style_header_row(ana, 9, 7, fill=NAVY)
+    ana.cell(row=9, column=avg_col, value="All-city avg")
+    style_header_row(ana, 9, avg_col, fill=NAVY)
     for hr in range(24):
         row = 10 + hr
         ana.cell(row=row, column=1, value=hr)
@@ -589,16 +631,19 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
             cell.value = (f"=AVERAGEIFS(tblAQ[pm2_5],tblAQ[City],{get_column_letter(j)}$9,tblAQ[Hour],$A{row},tblAQ[IsObserved],1)"
                           if live else calc["hour_grid"][city][hr])
             cell.number_format = "0.0"
-        g = ana.cell(row=row, column=7, value=f"=AVERAGE(B{row}:F{row})" if live else calc["all_city_hour"][hr])
+        g = ana.cell(row=row, column=avg_col, value=f"=AVERAGE(B{row}:{cl(city_last)}{row})" if live else calc["all_city_hour"][hr])
         g.number_format = "0.0"
         g.font = Font(name="Calibri", bold=True, color=NAVY)
-    ana.conditional_formatting.add("B10:F33", ColorScaleRule(
-        start_type="min", start_color="DFF2E3", mid_type="percentile", mid_value=55,
-        mid_color="F7D774", end_type="max", end_color="E4572E"))
+    # Colour-blind-safe sequential scale (pale blue -> sand -> vermillion,
+    # Okabe-Ito family): luminance-ordered, never red/green only. The numbers
+    # are printed in every cell regardless.
+    ana.conditional_formatting.add(f"B10:{cl(city_last)}33", ColorScaleRule(
+        start_type="min", start_color="E3EEF7", mid_type="percentile", mid_value=55,
+        mid_color="F2C572", end_type="max", end_color="D55E00"))
 
-    # Correlations H1:J5 with selected city Dashboard!$C$3
-    section_title(ana, "H1:J1", f"Weather correlations — {DEFAULT_CITY} (selected city)")
-    for j, h in enumerate(["Variable", "r", "Strength"], start=8):
+    # Correlations (corr_col..+2, rows1-5) with selected city Dashboard!$C$3
+    section_title(ana, f"{cl(corr_col)}1:{cl(corr_col + 2)}1", f"Weather correlations — {DEFAULT_CITY} (selected city)")
+    for j, h in enumerate(["Variable", "r", "Strength"], start=corr_col):
         c = ana.cell(row=2, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor=TEAL)
@@ -606,47 +651,49 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     corr_vars = [("Wind speed (km/h)", "wind"), ("Relative humidity (%)", "rh"), ("Temperature (°C)", "temp")]
     for k, (label, var) in enumerate(corr_vars):
         row = 3 + k
-        ana.cell(row=row, column=8, value=label)
+        ana.cell(row=row, column=corr_col, value=label)
         if live:
-            ana.cell(row=row, column=9, value=(
+            ana.cell(row=row, column=corr_col + 1, value=(
                 "=IFERROR(LET("
-                f"p,INDEX(tblAQ[pm2_5],$O$3):INDEX(tblAQ[pm2_5],$O$3+$O$4-1),"
-                f"w,INDEX(tblAQ[{var}],$O$3):INDEX(tblAQ[{var}],$O$3+$O$4-1),"
+                f"p,INDEX(tblAQ[pm2_5],{hv3}):INDEX(tblAQ[pm2_5],{hv3}+{hv4}-1),"
+                f"w,INDEX(tblAQ[{var}],{hv3}):INDEX(tblAQ[{var}],{hv3}+{hv4}-1),"
                 "CORREL(p,w)),\"n/a\")"))
-            ana.cell(row=row, column=10, value=f"=IFERROR(IF(ABS(I{row})<0.2,\"very weak\",IF(ABS(I{row})<0.4,\"weak\",IF(ABS(I{row})<0.6,\"moderate\",\"strong\")))&IF(I{row}<0,\" negative\",\" positive\"),\"n/a\")")
+            rc = f"{cl(corr_col + 1)}{row}"
+            ana.cell(row=row, column=corr_col + 2, value=f"=IFERROR(IF(ABS({rc})<0.2,\"very weak\",IF(ABS({rc})<0.4,\"weak\",IF(ABS({rc})<0.6,\"moderate\",\"strong\")))&IF({rc}<0,\" negative\",\" positive\"),\"n/a\")")
         else:
-            ana.cell(row=row, column=9, value=calc["corr"][var])
-            ana.cell(row=row, column=10, value=strength(calc["corr"][var]))
-        ana.cell(row=row, column=9).number_format = "0.00"
+            ana.cell(row=row, column=corr_col + 1, value=calc["corr"][var])
+            ana.cell(row=row, column=corr_col + 2, value=strength(calc["corr"][var]))
+        ana.cell(row=row, column=corr_col + 1).number_format = "0.00"
 
-    # Lagged correlations H7:I12
-    section_title(ana, "H7:J7", "Lagged correlation — wind leading PM2.5")
-    ana.cell(row=8, column=8, value="Lag (hours)")
-    ana.cell(row=8, column=9, value="r")
-    for j in (8, 9):
+    # Lagged correlations
+    section_title(ana, f"{cl(corr_col)}7:{cl(corr_col + 2)}7", "Lagged correlation — wind leading PM2.5")
+    ana.cell(row=8, column=corr_col, value="Lag (hours)")
+    ana.cell(row=8, column=corr_col + 1, value="r")
+    for j in (corr_col, corr_col + 1):
         c = ana.cell(row=8, column=j)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor=TEAL)
         c.alignment = Alignment(horizontal="center")
     for k, lag in enumerate((0, 3, 6, 12)):
         row = 9 + k
-        ana.cell(row=row, column=8, value=lag)
-        cell = ana.cell(row=row, column=9)
+        ana.cell(row=row, column=corr_col, value=lag)
+        cell = ana.cell(row=row, column=corr_col + 1)
         if live:
-            # wind leads PM2.5 by $H{row} hours: pair PM at t+L with wind at t
-            cell.value = (f"=IFERROR(LET(p,INDEX(tblAQ[pm2_5],$O$3+$H{row}):INDEX(tblAQ[pm2_5],$O$3+$O$4-1),"
-                          f"w,INDEX(tblAQ[wind],$O$3):INDEX(tblAQ[wind],$O$3+$O$4-1-$H{row}),"
+            # wind leads PM2.5 by lag hours: pair PM at t+L with wind at t
+            lc = f"${cl(corr_col)}{row}"
+            cell.value = (f"=IFERROR(LET(p,INDEX(tblAQ[pm2_5],{hv3}+{lc}):INDEX(tblAQ[pm2_5],{hv3}+{hv4}-1),"
+                          f"w,INDEX(tblAQ[wind],{hv3}):INDEX(tblAQ[wind],{hv3}+{hv4}-1-{lc}),"
                           "CORREL(p,w)),\"n/a\")")
         else:
             cell.value = calc["lag_corr"][lag]
         cell.number_format = "0.00"
-    ana.merge_cells("H13:J13")
-    ana["H13"] = "Correlation is not causation."
-    ana["H13"].font = Font(name="Calibri", italic=True, color=GREY_TEXT, size=10)
+    ana.merge_cells(f"{cl(corr_col)}13:{cl(corr_col + 2)}13")
+    ana.cell(row=13, column=corr_col, value="Correlation is not causation.")
+    ana.cell(row=13, column=corr_col).font = Font(name="Calibri", italic=True, color=GREY_TEXT, size=10)
 
-    # Ranking spill H15:J20 (anchor H16)
-    section_title(ana, "H15:J15", "City ranking by Avg PM2.5 (desc)")
-    for j, h in enumerate(["Rank", "City", "AvgPM25"], start=8):
+    # Ranking (corr_col..+2, header row16, one row per city)
+    section_title(ana, f"{cl(corr_col)}15:{cl(corr_col + 2)}15", "City ranking by Avg PM2.5 (desc)")
+    for j, h in enumerate(["Rank", "City", "AvgPM25"], start=corr_col):
         c = ana.cell(row=16, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor=TEAL)
@@ -656,48 +703,48 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         # works in every Excel version and needs no dynamic-array support.
         for k in range(len(CITIES)):
             row = 17 + k
-            ana.cell(row=row, column=8, value=f"=ROW()-16")
-            ana.cell(row=row, column=10, value=f"=LARGE(tblStats[AvgPM25],$H{row})")
-            ana.cell(row=row, column=9, value=f"=INDEX(tblStats[City],MATCH($J{row},tblStats[AvgPM25],0))")
+            ana.cell(row=row, column=corr_col, value=f"=ROW()-16")
+            ana.cell(row=row, column=corr_col + 2, value=f"=LARGE(tblStats[AvgPM25],${cl(corr_col)}{row})")
+            ana.cell(row=row, column=corr_col + 1, value=f"=INDEX(tblStats[City],MATCH(${cl(corr_col + 2)}{row},tblStats[AvgPM25],0))")
     else:
         for k, city in enumerate(calc["ranking"]):
-            ana.cell(row=17 + k, column=8, value=k + 1)
-            ana.cell(row=17 + k, column=9, value=city)
-            ana.cell(row=17 + k, column=10, value=st[city]["avg"]).number_format = "0.0"
+            ana.cell(row=17 + k, column=corr_col, value=k + 1)
+            ana.cell(row=17 + k, column=corr_col + 1, value=city)
+            ana.cell(row=17 + k, column=corr_col + 2, value=st[city]["avg"]).number_format = "0.0"
 
-    # Day vs Night + Weekday for selected city, L1:M14
-    section_title(ana, "L1:M1", f"Day vs Night — {DEFAULT_CITY}")
-    for j, h in enumerate(["DayPart", "AvgPM25"], start=12):
+    # Day vs Night + Weekday for selected city (day_col..day_col+1)
+    section_title(ana, f"{cl(day_col)}1:{cl(day_col + 1)}1", f"Day vs Night — {DEFAULT_CITY}")
+    for j, h in enumerate(["DayPart", "AvgPM25"], start=day_col):
         c = ana.cell(row=2, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor=TEAL)
         c.alignment = Alignment(horizontal="center")
     for k, part in enumerate(("Day", "Night")):
         row = 3 + k
-        ana.cell(row=row, column=12, value=part)
-        cell = ana.cell(row=row, column=13)
-        cell.value = (f"=AVERAGEIFS(tblAQ[pm2_5],tblAQ[City],Dashboard!$C$3,tblAQ[DayPart],$L{row},tblAQ[IsObserved],1)"
+        ana.cell(row=row, column=day_col, value=part)
+        cell = ana.cell(row=row, column=day_col + 1)
+        cell.value = (f"=AVERAGEIFS(tblAQ[pm2_5],tblAQ[City],Dashboard!$C$3,tblAQ[DayPart],${cl(day_col)}{row},tblAQ[IsObserved],1)"
                       if live else calc["daypart"][DEFAULT_CITY][part])
         cell.number_format = "0.0"
-    section_title(ana, "L6:M6", f"By weekday — {DEFAULT_CITY}")
-    for j, h in enumerate(["Weekday", "AvgPM25"], start=12):
+    section_title(ana, f"{cl(day_col)}6:{cl(day_col + 1)}6", f"By weekday — {DEFAULT_CITY}")
+    for j, h in enumerate(["Weekday", "AvgPM25"], start=day_col):
         c = ana.cell(row=7, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor=TEAL)
         c.alignment = Alignment(horizontal="center")
     for k, wd in enumerate(WEEKDAYS):
         row = 8 + k
-        ana.cell(row=row, column=12, value=wd)
-        cell = ana.cell(row=row, column=13)
-        cell.value = (f"=AVERAGEIFS(tblAQ[pm2_5],tblAQ[City],Dashboard!$C$3,tblAQ[Weekday],$L{row},tblAQ[IsObserved],1)"
+        ana.cell(row=row, column=day_col, value=wd)
+        cell = ana.cell(row=row, column=day_col + 1)
+        cell.value = (f"=AVERAGEIFS(tblAQ[pm2_5],tblAQ[City],Dashboard!$C$3,tblAQ[Weekday],${cl(day_col)}{row},tblAQ[IsObserved],1)"
                       if live else calc["weekday"][DEFAULT_CITY][wd])
         cell.number_format = "0.0"
 
-    # Selected-city series spill for the chart, L17:M...
-    section_title(ana, "L16:M16", "Selected-city series (chart source)")
-    ana.cell(row=17, column=12, value="time")
-    ana.cell(row=17, column=13, value="value")
-    for j in (12, 13):
+    # Selected-city series for the chart (day_col..day_col+1, rows16-209)
+    section_title(ana, f"{cl(day_col)}16:{cl(day_col + 1)}16", "Selected-city series (chart source)")
+    ana.cell(row=17, column=day_col, value="time")
+    ana.cell(row=17, column=day_col + 1, value="value")
+    for j in (day_col, day_col + 1):
         c = ana.cell(row=17, column=j)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor=TEAL)
@@ -709,19 +756,19 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     if live:
         for k in range(192):
             row = 18 + k
-            t = ana.cell(row=row, column=12,
-                         value=f"=IF({k}<$O$4,INDEX(tblAQ[time],$O$3+{k}),NA())")
+            t = ana.cell(row=row, column=day_col,
+                         value=f"=IF({k}<{hv4},INDEX(tblAQ[time],{hv3}+{k}),NA())")
             t.number_format = "yyyy-mm-dd hh:mm"
-            v = ana.cell(row=row, column=13,
-                         value=(f"=IF({k}<$O$4,IF(Dashboard!$C$4=\"PM2.5\","
-                                f"INDEX(tblAQ[pm2_5],$O$3+{k}),INDEX(tblAQ[pm10],$O$3+{k})),NA())"))
+            v = ana.cell(row=row, column=day_col + 1,
+                         value=(f"=IF({k}<{hv4},IF(Dashboard!$C$4=\"PM2.5\","
+                                f"INDEX(tblAQ[pm2_5],{hv3}+{k}),INDEX(tblAQ[pm10],{hv3}+{k})),NA())"))
             v.number_format = "0.0"
     else:
         for k, r0 in enumerate(calc["sel_obs"]):
-            ana.cell(row=18 + k, column=12, value=r0["time"]).number_format = "yyyy-mm-dd hh:mm"
-            ana.cell(row=18 + k, column=13, value=r0["pm2_5"]).number_format = "0.0"
+            ana.cell(row=18 + k, column=day_col, value=r0["time"]).number_format = "yyyy-mm-dd hh:mm"
+            ana.cell(row=18 + k, column=day_col + 1, value=r0["pm2_5"]).number_format = "0.0"
         for k in range(len(calc["sel_obs"]), 192):
-            ana.cell(row=18 + k, column=13, value=None)
+            ana.cell(row=18 + k, column=day_col + 1, value=None)
 
     # Category check spill A35:C46
     section_title(ana, "A35:C35", f"Category check — first 10 observed hours, {DEFAULT_CITY}")
@@ -733,8 +780,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     if live:
         for k in range(10):
             row = 37 + k
-            ana.cell(row=row, column=1, value=f"=INDEX(tblAQ[time],$O$3+{k})").number_format = "yyyy-mm-dd hh:mm"
-            ana.cell(row=row, column=2, value=f"=INDEX(tblAQ[us_aqi],$O$3+{k})").number_format = "0"
+            ana.cell(row=row, column=1, value=f"=INDEX(tblAQ[time],{hv3}+{k})").number_format = "yyyy-mm-dd hh:mm"
+            ana.cell(row=row, column=2, value=f"=INDEX(tblAQ[us_aqi],{hv3}+{k})").number_format = "0"
             ana.cell(row=row, column=3, value=f"=XLOOKUP(B{row},tblAQI[Min],tblAQI[Category],\"Unknown\",-1)")
     else:
         for k, r0 in enumerate(calc["sel_obs"][:10]):
@@ -742,7 +789,10 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
             ana.cell(row=37 + k, column=2, value=r0["us_aqi"]).number_format = "0"
             ana.cell(row=37 + k, column=3, value=aqi_category(r0["us_aqi"]))
 
-    # Checks block A48:C57
+    # Checks block A48:C59. The stale flag has two triggers: stamp-vs-data
+    # mismatch (partial refresh) and stamp age vs NOW() — the second is what
+    # fires after an offline/failed refresh, when both stamp and data are
+    # old together and the mismatch test alone would still say OK.
     section_title(ana, "A48:C48", "Checks")
     for j, h in enumerate(["Check", "Result", "Expected / note"], start=1):
         c = ana.cell(row=49, column=j, value=h)
@@ -751,7 +801,9 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         c.alignment = Alignment(horizontal="center")
     n_city = len(CITIES)
     expected_rows = f"{n_city} cities × {(PAST_DAYS + FORECAST_DAYS) * 24} h"
-    stale_live = "=IF(RefreshStamp-B56>3/24,\"STALE\",\"OK\")"
+    stale_live = "=IF(OR(RefreshStamp-B56>3/24,NOW()-RefreshStamp>3/24),\"STALE\",\"OK\")"
+    coords_live = ('=IF(SUMPRODUCT(--(tblCities[Lat]<6)+--(tblCities[Lat]>38)+'
+                   '--(tblCities[Lon]<68)+--(tblCities[Lon]>98))=0,"OK","BAD COORDS")')
     checks = [
         ("Cities loaded", '=IF(ROUND(SUMPRODUCT((tblAQ[City]<>"")/COUNTIF(tblAQ[City],tblAQ[City]&"")),6)=ROWS(tblCities[City]),"OK","MISSING CITY")',
          "OK" if live else "OK", f"{n_city} cities"),
@@ -762,7 +814,9 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         ("Forecast rows", "=COUNTIF(tblAQ[IsObserved],0)", sum(1 - r["IsObserved"] for r in rows), "excluded from all analysis"),
         ("Null PM2.5 (observed)", '=COUNTIFS(tblAQ[IsObserved],1,tblAQ[pm2_5],"")', calc["null_pm_obs"], "0 expected"),
         ("Latest observed time", "=MAXIFS(tblAQ[time],tblAQ[IsObserved],1)", calc["latest_obs"], "closest hour <= refresh stamp"),
-        ("Stale flag", stale_live, "OK" if now - calc["latest_obs"] <= timedelta(hours=3) else "STALE", "STALE if stamp − latest > 3 h"),
+        ("Stale flag", stale_live, "OK" if now - calc["latest_obs"] <= timedelta(hours=3) else "STALE", "STALE if stamp−latest > 3 h OR stamp age > 3 h"),
+        ("Coordinates sane", coords_live, "OK", "India bbox lat 6–38, lon 68–98"),
+        ("Refresh age (h)", "=ROUND((NOW()-RefreshStamp)*24,1)", 0.0, "< 3 h, else STALE above"),
     ]
     for k, (label, formula, value, note) in enumerate(checks):
         row = 50 + k
@@ -770,16 +824,30 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         cell = ana.cell(row=row, column=2, value=formula if live else value)
         if label == "Latest observed time":
             cell.number_format = "yyyy-mm-dd hh:mm"
+        elif label == "Refresh age (h)":
+            cell.number_format = "0.0"
         ana.cell(row=row, column=3, value=note).font = Font(name="Calibri", color=GREY_TEXT, size=10)
     ana.conditional_formatting.add("B57", FormulaRule(formula=['$B$57="STALE"'],
         fill=PatternFill("solid", fgColor="F8D7DA"), font=Font(color="842029", bold=True)))
-    for col, w_ in zip("ABCDEFGHIJKLMNO",
-                       [16, 18, 12, 11, 11, 12, 12, 22, 11, 20, 4, 19, 13, 20, 14]):
-        ana.column_dimensions[col].width = w_
+    ana.conditional_formatting.add("B58", FormulaRule(formula=['$B$58="BAD COORDS"'],
+        fill=PatternFill("solid", fgColor="F8D7DA"), font=Font(color="842029", bold=True)))
+    ana.conditional_formatting.add("B59", FormulaRule(formula=['$B$59>3'],
+        fill=PatternFill("solid", fgColor="F8D7DA"), font=Font(color="842029", bold=True)))
+    widths = ([16] + [12] * n_cities + [12, 22, 11, 20, 4, 19, 13, 20, 14])
+    # city column B keeps a touch more room for its header
+    widths[1] = 18
+    for col_idx, w_ in enumerate(widths, start=1):
+        ana.column_dimensions[cl(col_idx)].width = w_
+    # Helper/series columns grouped (outline "-" above the columns); left
+    # expanded so the chart still plots — collapse is a viewing choice.
+    ana.column_dimensions.group(cl(day_col), cl(helper_val), outline_level=1, hidden=False)
     ana.freeze_panes = "A2"
     ana.sheet_properties.pageSetUpPr.fitToPage = True
     ana.page_setup.orientation = "landscape"
     ana.page_setup.fitToWidth = 1
+    # No inputs live on Analysis: protect it (no password — Review >
+    # Unprotect Sheet). Config stays editable (thresholds, coordinates).
+    ana.protection.sheet = True
 
     # Named ranges for the chart series. The spec uses spill refs
     # (Analysis!$M$18#); a '#' written into a defined name makes Excel
@@ -787,10 +855,10 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     # and this build does not spill dynamic arrays at all, so the series
     # block is a fixed 192-row window of per-row formulas and the names
     # are plain ranges.
-    wb.defined_names.add(DefinedName(name="rngTime", attr_text=f"Analysis!$L$18:$L${series_last}"))
-    wb.defined_names.add(DefinedName(name="rngPM", attr_text=f"Analysis!$M$18:$M${series_last}"))
-    wb.defined_names.add(DefinedName(name="rngRankCity", attr_text="Analysis!$I$17:$I$21"))
-    wb.defined_names.add(DefinedName(name="rngRankVal", attr_text="Analysis!$J$17:$J$21"))
+    wb.defined_names.add(DefinedName(name="rngTime", attr_text=f"Analysis!${cl(day_col)}$18:${cl(day_col)}${series_last}"))
+    wb.defined_names.add(DefinedName(name="rngPM", attr_text=f"Analysis!${cl(day_col + 1)}$18:${cl(day_col + 1)}${series_last}"))
+    wb.defined_names.add(DefinedName(name="rngRankCity", attr_text=f"Analysis!${cl(corr_col + 1)}$17:${cl(corr_col + 1)}${16 + n_cities}"))
+    wb.defined_names.add(DefinedName(name="rngRankVal", attr_text=f"Analysis!${cl(corr_col + 2)}$17:${cl(corr_col + 2)}${16 + n_cities}"))
     wb.defined_names.add(DefinedName(name="RefreshStamp", attr_text="Dashboard!$F$3"))
 
     # ---------- Dashboard
@@ -833,12 +901,12 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     db["D4"].alignment = Alignment(horizontal="right", vertical="center")
     db.merge_cells("F4:G4")
     cell = db["F4"]
-    cell.value = ('=IF(RefreshStamp-MAXIFS(tblAQ[time],tblAQ[IsObserved],1)>3/24,"STALE","OK")' if live
+    cell.value = ('=IF(OR(RefreshStamp-MAXIFS(tblAQ[time],tblAQ[IsObserved],1)>3/24,NOW()-RefreshStamp>3/24),"STALE","OK")' if live
                   else ("STALE" if now - calc["latest_obs"] > timedelta(hours=3) else "OK"))
     cell.font = Font(name="Calibri", bold=True, size=13, color=TEAL)
     db.conditional_formatting.add("F4:G4", FormulaRule(formula=['$F$4="STALE"'],
         fill=PatternFill("solid", fgColor="F8D7DA"), font=Font(color="842029", bold=True)))
-    dv_city = DataValidation(type="list", formula1="Config!$A$2:$A$6", allow_blank=False)
+    dv_city = DataValidation(type="list", formula1=f"Config!$A$2:$A${1 + n_cities}", allow_blank=False)
     dv_city.error = "Pick a city from Config."
     dv_city.prompt = "Selected city drives the time-series chart and weather correlations."
     db.add_data_validation(dv_city); dv_city.add("C3")
@@ -847,10 +915,11 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
 
     db.merge_cells("A5:H5")
     db["A5"] = ("Air quality data: CAMS (Copernicus Atmosphere Monitoring Service) via Open-Meteo. "
-                "Modelled data on a ~11 km grid, not official station readings. AQI shown on the US scale; weather via Open-Meteo.")
+                "Modelled data on a ~11 km grid, not official station readings. AQI shown on the US scale; weather via Open-Meteo. "
+                "Data terms are Open-Meteo's (free API, non-commercial, CC-BY 4.0) — see README; this workbook's MIT licence does not cover the data.")
     db["A5"].alignment = Alignment(wrap_text=True, vertical="center")
     db["A5"].font = Font(name="Calibri", size=10, color=GREY_TEXT, italic=True)
-    db.row_dimensions[5].height = 30
+    db.row_dimensions[5].height = 42
 
     section_title(db, "A6:H6", "Key indicators — observed hours, last 7 days")
     db.row_dimensions[6].height = 22
@@ -863,7 +932,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
          '="Avg PM2.5 "&TEXT(MIN(tblStats[AvgPM25]),"0.0")&" µg/m³"' if live else f"Avg PM2.5 {st[clean]['avg']:.1f} µg/m³"),
         ("E7:F7", "E8:F8", "E9:F9", "AVG PM2.5 ACROSS CITIES",
          "=AVERAGE(tblStats[AvgPM25])" if live else sum(s["avg"] for s in st.values()) / len(st),
-         "Mean of the five city averages"),
+         "Mean of the city averages"),
         ("G7:H7", "G8:H8", "G9:H9", "HOURS ABOVE 150 US AQI",
          "=SUM(tblStats[HoursAbove])" if live else sum(s["above"] for s in st.values()),
          "Observed hours only · all cities"),
@@ -923,15 +992,14 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
                 c.number_format = '00":00"'
     # CF formulas cannot use table structured references (Excel rejects the
     # file); compare against the threshold column H already on this sheet.
-    db.conditional_formatting.add("D13:D17", FormulaRule(
+    db.conditional_formatting.add(f"D13:D{12 + n_cities}", FormulaRule(
         formula=["$D13>$H13"],
         fill=PatternFill("solid", fgColor="F8D7DA"), font=Font(color="842029", bold=True)))
-    db.conditional_formatting.add("B13:B17", ColorScaleRule(
-        start_type="min", start_color="DFF2E3", mid_type="percentile", mid_value=50,
-        mid_color="F7D774", end_type="max", end_color="E4572E"))
-    db.merge_cells("A18:H18")
-    db["A18"] = "Red = latest US AQI above that city's threshold. Full formulas, hour grid, correlations and checks are on Analysis; every analysis cell filters IsObserved = 1."
-    db["A18"].font = Font(name="Calibri", italic=True, size=10, color=GREY_TEXT)
+    db.conditional_formatting.add(f"B13:B{12 + n_cities}", ColorScaleRule(
+        start_type="min", start_color="E3EEF7", mid_type="percentile", mid_value=50,
+        mid_color="F2C572", end_type="max", end_color="D55E00"))
+    # (The old one-line note under the summary moved into the How-to-read
+    # panel at I4:L8 — a fixed note row would collide with city row 6+.)
 
     section_title(db, "A19:H19", "Selected city — pollutant over time (observed only). Change C3 / C4 above.")
     db.row_dimensions[19].height = 22
@@ -944,8 +1012,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     line.x_axis.title = "Time (IST)"
     line.x_axis.tickLblSkip = 24
     line.x_axis.tickMarkSkip = 24
-    data = Reference(ana, min_col=13, min_row=17, max_row=series_last)
-    cats_ref = Reference(ana, min_col=12, min_row=18, max_row=series_last)
+    data = Reference(ana, min_col=day_col + 1, min_row=17, max_row=series_last)
+    cats_ref = Reference(ana, min_col=day_col, min_row=18, max_row=series_last)
     line.add_data(data, titles_from_data=True)
     line.set_categories(cats_ref)
     s0 = line.series[0]
@@ -955,7 +1023,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     s0.smooth = False
     db.add_chart(line, "A20")
 
-    section_title(db, "A38:H38", "City ranking by average PM2.5 — observed hours (from Analysis SORTBY spill)")
+    section_title(db, "A38:H38", "City ranking by average PM2.5 — observed hours (from Analysis ranking)")
     db.row_dimensions[38].height = 22
     bar = BarChart()
     bar.type = "bar"
@@ -966,8 +1034,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     bar.x_axis.title = "Avg PM2.5 (µg/m³)"
     bar.y_axis.title = None
     bar.y_axis.scaling.orientation = "maxMin"
-    bar_data = Reference(ana, min_col=10, min_row=16, max_row=21)
-    bar_cats = Reference(ana, min_col=9, min_row=17, max_row=21)
+    bar_data = Reference(ana, min_col=corr_col + 2, min_row=16, max_row=16 + n_cities)
+    bar_cats = Reference(ana, min_col=corr_col + 1, min_row=17, max_row=16 + n_cities)
     bar.add_data(bar_data, titles_from_data=True)
     bar.set_categories(bar_cats)
     bar.series[0].graphicalProperties.solidFill = TEAL
@@ -981,38 +1049,161 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     db.cell(row=57, column=1, value="Hour")
     for j, (city, *_r) in enumerate(CITIES, start=2):
         db.cell(row=57, column=j, value=f"=Config!A{1 + j - 1}" if live else city)
-    db.cell(row=57, column=7, value="All-city avg")
-    style_header_row(db, 57, 8)
+    db.cell(row=57, column=avg_col, value="All-city avg")
+    style_header_row(db, 57, avg_col + 1)
     for hr in range(24):
         row = 58 + hr
         db.cell(row=row, column=1, value=hr).alignment = Alignment(horizontal="center")
-        for j in range(2, 8):
+        for j in range(2, avg_col + 1):
             src_col = get_column_letter(j)
             c = db.cell(row=row, column=j)
-            c.value = f"=Analysis!{src_col}{10 + hr}" if live else calc["hour_grid"][CITIES[j - 2][0]][hr] if j <= 6 else calc["all_city_hour"][hr]
+            c.value = f"=Analysis!{src_col}{10 + hr}" if live else calc["hour_grid"][CITIES[j - 2][0]][hr] if j <= city_last else calc["all_city_hour"][hr]
             c.number_format = "0.0"
             c.alignment = Alignment(horizontal="center")
-    db.conditional_formatting.add("B58:F81", ColorScaleRule(
-        start_type="min", start_color="DFF2E3", mid_type="percentile", mid_value=55,
-        mid_color="F7D774", end_type="max", end_color="E4572E"))
+    db.conditional_formatting.add(f"B58:{cl(city_last)}81", ColorScaleRule(
+        start_type="min", start_color="E3EEF7", mid_type="percentile", mid_value=55,
+        mid_color="F2C572", end_type="max", end_color="D55E00"))
     db.merge_cells("A83:H85")
     db["A83"] = ("How to refresh: desktop Excel 365 — Data > Refresh All (or refresh-on-open / every 60 min while open). "
                  "Headless: python src/build_workbook.py. Unattended: refresh.ps1 via Task Scheduler. "
                  "Modelled CAMS data (~11 km grid), US AQI — see the README sheet for assumptions, checks and the data dictionary.")
     db["A83"].alignment = Alignment(wrap_text=True, vertical="top")
     db["A83"].font = Font(name="Calibri", size=10, color=GREY_TEXT)
+
+    # --- Right-hand panels (cols I:L): how-to-read, AQI legend, findings.
+    # Kept clear of the A:H report grid so the print area is one landscape
+    # A3 page. Legend colours are the standard EPA category colours, always
+    # paired with the category word + numeric range (never colour-only) —
+    # that labelling is also what makes the red/green categories safe for
+    # colour-blind readers.
+    for col, w_ in zip("IJKL", [24, 30, 13, 30]):
+        db.column_dimensions[col].width = w_
+    section_title(db, "I3:L3", "How to read this dashboard")
+    db.merge_cells("I4:L8")
+    db["I4"] = ("• Pick a city in C3 and a pollutant in C4 — the chart, correlations, day/night and weekday blocks follow the selection.\n"
+                "• Every number is observed hours only; forecast hours are excluded everywhere.\n"
+                "• Red fill in Latest US AQI = above that city's threshold (col H, default 150). The number is in col D — colour is never the only signal.\n"
+                "• AQI is the US scale (worst pollutant that hour); PM2.5/PM10 are µg/m³.\n"
+                "• F4 = STALE means the refresh stamp is >3 h old (or mismatched with the latest data hour): refresh before quoting.")
+    db["I4"].alignment = Alignment(wrap_text=True, vertical="top")
+    db["I4"].font = Font(name="Calibri", size=10, color=NAVY)
+    for r in range(5, 9):
+        db.row_dimensions[r].height = 30 if db.row_dimensions[r].height is None else db.row_dimensions[r].height
+
+    section_title(db, "I11:L11", "US AQI legend — category colours & ranges")
+    for col, h in (("I", "Category"), ("K", "US AQI"), ("L", "Health meaning")):
+        c = db[f"{col}12"]; c.value = h
+        c.font = Font(name="Calibri", bold=True, color="FFFFFF", size=10)
+        c.fill = PatternFill("solid", fgColor=TEAL)
+        c.alignment = Alignment(horizontal="center", vertical="center")
+    db.merge_cells("I12:J12")
+    db["I12"].alignment = Alignment(horizontal="center", vertical="center")
+    epa = [
+        ("00E400", "Good", "0–50", "Satisfactory; little or no risk"),
+        ("FFFF00", "Moderate", "51–100", "Acceptable; sensitive groups watch"),
+        ("FF7E00", "Unhealthy for sensitive groups", "101–150", "Sensitive groups may be affected"),
+        ("FF0000", "Unhealthy", "151–200", "Everyone may begin to feel effects"),
+        ("8F3F97", "Very unhealthy", "201–300", "Health alert for everyone"),
+        ("7E0023", "Hazardous", "301+", "Emergency conditions"),
+    ]
+    for k, (hexcol, cat, rng, meaning) in enumerate(epa):
+        r = 13 + k
+        db.merge_cells(f"I{r}:J{r}")
+        c = db[f"I{r}"]; c.value = cat
+        c.fill = PatternFill("solid", fgColor=hexcol)
+        c.font = Font(name="Calibri", bold=True, size=10, color="000000" if hexcol in ("FFFF00", "00E400") else "FFFFFF")
+        c.alignment = Alignment(horizontal="left", vertical="center")
+        db[f"I{r}"].border = BORDER
+        v = db[f"K{r}"]; v.value = rng; v.alignment = Alignment(horizontal="center"); v.border = BORDER
+        m = db[f"L{r}"]; m.value = meaning; m.font = Font(name="Calibri", size=10, color=GREY_TEXT); m.border = BORDER
+    db.merge_cells("I19:L20")
+    db["I19"] = "Standard EPA category colours, always shown with the word + range. Read the number first, the colour second."
+    db["I19"].alignment = Alignment(wrap_text=True, vertical="top")
+    db["I19"].font = Font(name="Calibri", size=10, color=GREY_TEXT, italic=True)
+
+    section_title(db, "I22:L22", "Findings — so what (this build)")
+    findings = [
+        (f"1) Worst air: {worst} averages {st[worst]['avg']:.0f} µg/m³ PM2.5 and spent "
+         f"{st[worst]['pct']:.0%} of observed hours above US AQI 150; cleanest is {clean} "
+         f"({st[clean]['avg']:.0f}). So what: put monitoring and advisory effort in {worst} first."),
+        (f"2) Peak hour: pooled peak is {peak_hour:02d}:00 IST, but per-city peaks differ "
+         f"({worst} {st[worst]['worst_hour']:02d}:00, {clean} {st[clean]['worst_hour']:02d}:00). "
+         "So what: time advisories per city, not one national hour."),
+        (f"3) Weather ({DEFAULT_CITY}): PM2.5 vs wind r={calc['corr']['wind']:.2f}, vs humidity "
+         f"r={calc['corr']['rh']:.2f}, vs temperature r={calc['corr']['temp']:.2f}. So what: low wind + "
+         "high humidity is the stagnation combination to watch — association, not causation."),
+    ]
+    for k, txt in enumerate(findings):
+        r0 = 23 + 3 * k
+        db.merge_cells(f"I{r0}:L{r0 + 2}")
+        c = db[f"I{r0}"]; c.value = txt
+        c.alignment = Alignment(wrap_text=True, vertical="top")
+        c.font = Font(name="Calibri", size=10, color=NAVY)
+        c.fill = PatternFill("solid", fgColor=LIGHT)
+        for rr in range(r0, r0 + 3):
+            db.row_dimensions[rr].height = 22
+
     db.freeze_panes = "A3"
     db.sheet_properties.pageSetUpPr.fitToPage = True
     db.page_setup.orientation = "landscape"
     db.page_setup.paperSize = db.PAPERSIZE_A3
     db.page_setup.fitToWidth = 1
+    db.page_setup.fitToHeight = 1
+    db.print_area = "A1:L85"
+    db.page_margins = PageMargins(left=0.25, right=0.25, top=0.4, bottom=0.4, header=0.2, footer=0.2)
+    db.oddHeader.center.text = "India City Air Quality Monitor — modelled CAMS data, US AQI"
+    db.oddHeader.center.size = 10
+    db.oddFooter.center.text = "Page &P of &N"
+    db.oddFooter.right.text = "Source: CAMS via Open-Meteo (CC-BY 4.0, non-commercial free API)"
+    db.oddFooter.right.size = 8
     db.print_title_rows = "1:2"
+    # Protect the dashboard (no password; Review > Unprotect Sheet) with
+    # only the two selectors unlocked.
+    db.protection.sheet = True
+    db["C3"].protection = Protection(locked=False)
+    db["C4"].protection = Protection(locked=False)
+    db["F3"].protection = Protection(locked=False)  # RefreshStamp write target
+
+    # ---------- RefreshLog (from refresh_log.csv; one row per builder run)
+    log = wb.create_sheet("RefreshLog")
+    log.sheet_view.showGridLines = False
+    log.sheet_properties.tabColor = TEAL
+    log["A1"] = "Refresh log — one row per builder run (python src/build_workbook.py). Gaps show missed refreshes."
+    log["A1"].font = Font(name="Calibri", bold=True, color=NAVY, size=12)
+    log.merge_cells("A1:E1")
+    for j, h in enumerate(["Refresh time (IST)", "Rows", "Observed", "Forecast", "Source"], start=1):
+        log.cell(row=2, column=j, value=h)
+    style_header_row(log, 2, 5, fill=TEAL)
+    entries = read_refresh_log()
+    for k, e in enumerate(entries):
+        r = 3 + k
+        try:
+            t = datetime.fromisoformat(e[0])
+        except (ValueError, IndexError):
+            t = e[0] if e else ""
+        c = log.cell(row=r, column=1, value=t)
+        if isinstance(t, datetime):
+            c.number_format = "yyyy-mm-dd hh:mm:ss"
+        for j in (2, 3, 4):
+            try:
+                log.cell(row=r, column=j, value=int(e[j - 1])).number_format = "0"
+            except (ValueError, IndexError):
+                pass
+        log.cell(row=r, column=5, value="build_workbook.py")
+    if entries:
+        add_table(log, "tblRefreshLog", f"A2:E{2 + len(entries)}")
+    for col, w_ in zip("ABCDE", [22, 10, 12, 12, 22]):
+        log.column_dimensions[col].width = w_
+    log.freeze_panes = "A3"
+    log.sheet_properties.pageSetUpPr.fitToPage = True
+    log.page_setup.fitToWidth = 1
+    log.page_setup.orientation = "portrait"
 
     wb.active = wb["Dashboard"]
     wb.calculation.fullCalcOnLoad = True
     wb.properties.creator = "Open-Meteo / CAMS data — see README sheet for attribution"
     wb.properties.title = "India City Air Quality Monitor"
-    wb.properties.description = "Modelled CAMS air quality (US AQI) for 5 Indian cities, last 7 days. Refresh via Power Query (queries.m) or python src/build_workbook.py."
+    wb.properties.description = f"Modelled CAMS air quality (US AQI) for {n_cities} Indian cities, last 7 days. Refresh via Power Query (queries.m) or python src/build_workbook.py."
     wb.save(out_path)
     if live:
         postprocess_formulas(out_path)
@@ -1081,12 +1272,75 @@ def write_media(rows, calc):
     fig.autofmt_xdate(rotation=30)
     fig.tight_layout()
     p = media / "timeseries-delhi.png"; fig.savefig(p, dpi=160); plt.close(fig); out.append(p)
+    # 4 selector GIF: cycle the Dashboard C3 city selector through every
+    # configured city so the README shows the dependent chart changing.
+    try:
+        from matplotlib.animation import FuncAnimation, PillowWriter
+        series = {}
+        tmin = min(r["time"] for r in obs); tmax = max(r["time"] for r in obs)
+        ymax = max(r["pm2_5"] for r in obs if r["pm2_5"] is not None) * 1.1
+        for city, *_ in CITIES:
+            cr = sorted((r for r in obs if r["City"] == city), key=lambda r: r["time"])
+            series[city] = ([r["time"] for r in cr], [r["pm2_5"] for r in cr])
+        fig, ax = plt.subplots(figsize=(8, 4.2))
+        def _frame(i):
+            city = CITIES[i][0]
+            xs, ys = series[city]
+            ax.clear()
+            ax.plot(xs, ys, color="#0F3B4D", lw=1.4)
+            ax.fill_between(xs, ys, color="#177E89", alpha=0.18)
+            ax.set_xlim(tmin, tmax); ax.set_ylim(0, ymax)
+            ax.set_ylabel("PM2.5 (µg/m³)")
+            ax.set_title(f"Dashboard selector C3 = {city} — observed PM2.5 (modelled CAMS)")
+            ax.grid(alpha=0.25)
+            fig.autofmt_xdate(rotation=30)
+        ani = FuncAnimation(fig, _frame, frames=len(CITIES))
+        p = media / "dashboard-selector.gif"
+        ani.save(p, writer=PillowWriter(fps=1), dpi=110)
+        plt.close(fig); out.append(p)
+    except Exception as exc:  # GIF is decorative; PNGs above are the record
+        print(f"warning: selector GIF skipped ({exc})")
     return out
 
 
+def read_refresh_log():
+    """Refresh log rows (oldest first) from refresh_log.csv, if present."""
+    path = ROOT / "refresh_log.csv"
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8", newline="") as f:
+        return [r for r in csv.reader(f)
+                if r and r[0] != "Refresh time (IST)"]
+
+
+def append_refresh_log(rows, now):
+    """Append one row per builder run so gaps in the log are visible."""
+    path = ROOT / "refresh_log.csv"
+    new = not path.exists()
+    with path.open("a", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["Refresh time (IST)", "Rows", "Observed", "Forecast"])
+        w.writerow([now.strftime("%Y-%m-%d %H:%M:%S"), len(rows),
+                    sum(r["IsObserved"] for r in rows),
+                    sum(1 - r["IsObserved"] for r in rows)])
+    return path
+
+
 def main():
-    rows, now = fetch_rows()
+    try:
+        rows, now = fetch_rows()
+    except requests.RequestException as exc:
+        # Offline / API down: fail loudly and touch nothing. The existing
+        # workbooks keep their last-good numbers, and the Excel stale flag
+        # (RefreshStamp age > 3 h) then shows STALE instead of silently
+        # presenting old data as current.
+        raise SystemExit(
+            f"API fetch failed ({exc.__class__.__name__}: {exc}). "
+            "Existing workbooks left untouched — check them for the STALE flag "
+            "before quoting any number.") from exc
     calc = compute(rows)
+    log_path = append_refresh_log(rows, now)
     snap = write_snapshot(rows, now)
     live_path = build(rows, now, calc, values_only=False, out_path=ROOT / "AirQuality.xlsx")
     vals_path = build(rows, now, calc, values_only=True, out_path=ROOT / "AirQuality_values.xlsx")
@@ -1100,7 +1354,7 @@ def main():
     print("corr Delhi:", {k: (round(v, 3) if v is not None else None) for k, v in calc["corr"].items()},
           "lag:", {k: (round(v, 3) if v is not None else None) for k, v in calc["lag_corr"].items()})
     print("peak hour (all-city avg):", max(calc["all_city_hour"], key=calc["all_city_hour"].get))
-    print(f"snapshot={snap}\nlive={live_path}\nvalues={vals_path}\nmedia={[str(m) for m in media]}")
+    print(f"snapshot={snap}\nrefresh_log={log_path}\nlive={live_path}\nvalues={vals_path}\nmedia={[str(m) for m in media]}")
 
 
 if __name__ == "__main__":
