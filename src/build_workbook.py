@@ -556,8 +556,15 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
 
+    # ---------- Sheets in tab order: README, Dashboard, Analysis, Data,
+    # Config, RefreshLog. Created upfront so print-title local indexes and
+    # tab order are right by construction; sections below populate by name.
+    for _name in ("Dashboard", "Analysis", "Data", "Config", "RefreshLog"):
+        if _name not in wb.sheetnames:
+            wb.create_sheet(_name)
+
     # ---------- Config
-    cfg = wb.create_sheet("Config")
+    cfg = wb["Config"]
     cfg.sheet_view.showGridLines = False
     cfg.sheet_properties.tabColor = TEAL
     for col, val in zip("ABCDE", ["City", "Lat", "Lon", "Threshold", "Hours"]):
@@ -596,7 +603,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     cfg["A10"].alignment = Alignment(wrap_text=True, vertical="top")
 
     # ---------- Data
-    dat = wb.create_sheet("Data")
+    dat = wb["Data"]
     dat.sheet_properties.tabColor = AMBER
     headers = ["City", "time", "Date", "Hour", "DayPart", "Weekday", "IsObserved",
                "pm2_5", "pm10", "us_aqi", "temp", "rh", "wind"]
@@ -647,7 +654,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     dat.page_setup.fitToWidth = 1
 
     # ---------- Analysis
-    ana = wb.create_sheet("Analysis")
+    ana = wb["Analysis"]
     ana.sheet_view.showGridLines = False
     ana.sheet_properties.tabColor = TEAL
     st = calc["stats"]
@@ -743,6 +750,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
 
     # Correlations (corr_col..+2, rows1-5) with selected city Dashboard!$C$3
     section_title(ana, f"{cl(corr_col)}1:{cl(corr_col + 2)}1", f"Weather correlations — {DEFAULT_CITY} (selected city)")
+    if live:
+        ana.cell(row=1, column=corr_col).value = '="Weather correlations — "&Dashboard!$C$3&" (selected city)"'
     for j, h in enumerate(["Variable", "r", "Strength"], start=corr_col):
         c = ana.cell(row=2, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
@@ -814,6 +823,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
 
     # Day vs Night + Weekday for selected city (day_col..day_col+1)
     section_title(ana, f"{cl(day_col)}1:{cl(day_col + 1)}1", f"Day vs Night — {DEFAULT_CITY}")
+    if live:
+        ana.cell(row=1, column=day_col).value = '="Day vs Night — "&Dashboard!$C$3'
     for j, h in enumerate(["DayPart", "AvgPM25"], start=day_col):
         c = ana.cell(row=2, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
@@ -827,6 +838,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
                       if live else calc["daypart"][DEFAULT_CITY][part])
         cell.number_format = "0.0"
     section_title(ana, f"{cl(day_col)}6:{cl(day_col + 1)}6", f"By weekday — {DEFAULT_CITY}")
+    if live:
+        ana.cell(row=6, column=day_col).value = '="By weekday — "&Dashboard!$C$3'
     for j, h in enumerate(["Weekday", "AvgPM25"], start=day_col):
         c = ana.cell(row=7, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
@@ -876,6 +889,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
 
     # Category check spill A35:C46
     section_title(ana, "A35:C35", f"Category check — first 10 observed hours, {DEFAULT_CITY}")
+    if live:
+        ana["A35"].value = '="Category check — first 10 observed hours, "&Dashboard!$C$3'
     for j, h in enumerate(["time", "us_aqi", "Category (US)"], start=1):
         c = ana.cell(row=36, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
@@ -973,7 +988,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     wb.defined_names.add(DefinedName(name="RefreshStamp", attr_text="Dashboard!$F$3"))
 
     # ---------- Dashboard
-    db = wb.create_sheet("Dashboard")
+    db = wb["Dashboard"]
     db.sheet_view.showGridLines = False
     db.sheet_properties.tabColor = NAVY
     for col, w_ in zip("ABCDEFGH", [20, 20, 20, 20, 20, 20, 20, 20]):
@@ -1268,6 +1283,14 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         r0 = 23 + 3 * k
         db.merge_cells(f"I{r0}:L{r0 + 2}")
         c = db[f"I{r0}"]; c.value = txt
+        if live and k == 2:
+            # Weather line follows the selector (city name + live r values);
+            # headlines 1-2 remain static build findings by design.
+            rc = cl(corr_col + 1)
+            c.value = ('="3) Weather ("&Dashboard!$C$3&"): PM2.5 vs wind r="&TEXT(Analysis!$' + rc + '$3,"0.00")'
+                       '&", vs humidity r="&TEXT(Analysis!$' + rc + '$4,"0.00")'
+                       '&", vs temperature r="&TEXT(Analysis!$' + rc + '$5,"0.00")'
+                       '&". So what: low wind + high humidity is the stagnation combination to watch — association, not causation."')
         c.alignment = Alignment(wrap_text=True, vertical="top")
         c.font = Font(name="Calibri", size=11, color=NAVY)
         c.fill = PatternFill("solid", fgColor=LIGHT)
@@ -1296,7 +1319,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     db["F3"].protection = Protection(locked=False)  # RefreshStamp write target
 
     # ---------- RefreshLog (from refresh_log.csv; one row per builder run)
-    log = wb.create_sheet("RefreshLog")
+    log = wb["RefreshLog"]
     log.sheet_view.showGridLines = False
     log.sheet_properties.tabColor = TEAL
     log["A1"] = "Refresh log — one row per builder run (python src/build_workbook.py). Gaps show missed refreshes."

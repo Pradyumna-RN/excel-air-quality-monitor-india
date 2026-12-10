@@ -27,13 +27,13 @@
 3. **In Delhi, PM2.5 moves with humidity and wind; temperature matters in some cities and not others.** For Delhi, PM2.5 correlates **+0.64** with relative humidity, **−0.46** with wind speed and **−0.15** with temperature. Other cities differ: Kolkata's strongest link is temperature (**−0.76**), Bengaluru's is wind (**−0.60**), and Mumbai's wind correlation is positive (**+0.18**). Delhi's wind correlation gets slightly stronger at a 12-hour lag (−0.53 versus −0.46 at 0 h).
    **So what:** low wind plus high humidity is a stagnation combination worth watching in Delhi. Treat this as a screening signal only: it is one week of hourly data (heavily autocorrelated, about 0.97 at a 1-hour lag), with a regime change on 7 Dec (Delhi's daily mean fell from about 160 to about 50 µg/m³), and it is association in modelled data, not proof of cause.
 
-The same three findings are printed in the **Findings panel on the Dashboard** (column I) so the dashboard carries its conclusion with it. The panel is static text written by the builder from that build's numbers, not live formulas, so it does not change when you change the city selector.
+The same three findings are printed in the **Findings panel on the Dashboard** (column I) so the dashboard carries its conclusion with it. Headlines 1–2 are static text written by the builder from that build's numbers; the weather line (3) is a live formula and follows the city selector (city name + current correlation values).
 
 ---
 
 ## KPI snapshot
 
-Snapshot: `snapshots/aq_20261210.csv` · 1,080 rows (5 cities × 216 h) · 920 observed, 160 forecast · latest observed hour 2026-12-10 15:00 IST (build 15:30 IST).
+Snapshot: `snapshots/aq_20261210.csv` · 1,080 rows (5 cities × 216 h) · 920 observed, 160 forecast · latest observed hour 2026-12-10 15:00 IST (build 15:52 IST).
 
 | Metric | Value |
 |---|---|
@@ -109,7 +109,7 @@ The Dashboard sheet (print-ready, one A3 landscape page — see [media/dashboard
 - **City summary table** with the per-city threshold (default 150) beside each city; latest AQI above threshold is flagged red *and* remains a printed number.
 - **How to read this dashboard** panel (I4:L8) — selectors, observed-only rule, red-flag meaning, US AQI note, STALE meaning.
 - **US AQI legend** (I11:L20) — EPA category colours with ranges and health meanings, always labelled so colour is never the only signal.
-- **Findings panel** (I22:L22+) — the three conclusions above, written by the builder from this build's numbers (static text).
+- **Findings panel** (I22:L22+) — the three conclusions above (headlines static from this build; weather line live from the selector).
 - **2 charts** — selected-city series over time (date labels at each midnight) and the city ranking (dirtiest city at the top, value labels), both with units on their axes. The sections are numbered 1 to 5 so the sheet reads top to bottom.
 
 Verified over COM in desktop Excel by switching the selector between Delhi, Mumbai, Bengaluru and (in the six-city edge test) Hyderabad, confirming correlations, day/night split and chart series all recalculated, and that locked cells refuse edits while the selectors accept them.
@@ -130,10 +130,10 @@ Verified over COM in desktop Excel by switching the selector between Delhi, Mumb
 | Sheet | Contents |
 |---|---|
 | **README** | Start-here steps, the modelled-data caveat, a linked sheet guide, how the numbers are calculated, refresh options, data dictionary, sources and licence |
-| **Config** | `tblCities` (City, Lat, Lon, Threshold, Hours) and `tblAQI` (US AQI breakpoints) |
-| **Data** | `tblAQ` — 1,080 rows × 13 columns, the hourly city panel. The table filter is preset to `IsObserved = 1` and forecast rows are hidden (greyed when the filter is cleared), so as opened the sheet ends at the latest observed hour — future-dated rows (e.g. tonight 23:00 in a 02:00 build) are never mistaken for observations. Verified in Excel: 230 forecast rows hidden, last visible row 2026-12-10 01:00, formulas still count hidden rows correctly |
-| **Analysis** | `tblStats` (per-city averages/counts), 24-hour city grid, correlations + lagged correlations, city ranking, day/night and weekday profiles, category check, selected-city chart series, and a Checks block |
 | **Dashboard** | KPI tiles, selectors, city summary with threshold flags, how-to-read panel, AQI legend, findings panel, 2 charts, hour-of-day heatmap |
+| **Analysis** | `tblStats` (per-city averages/counts), 24-hour city grid, correlations + lagged correlations, city ranking, day/night and weekday profiles, category check, selected-city chart series, and a Checks block. Section titles are live formulas (`="Weather correlations — "&Dashboard!$C$3&…`) so they name the selected city, not a hard-coded one |
+| **Data** | `tblAQ` — 1,080 rows × 13 columns, the hourly city panel. The table filter is preset to `IsObserved = 1` and forecast rows are hidden (greyed when the filter is cleared), so as opened the sheet ends at the latest observed hour — future-dated rows (e.g. tonight 23:00 in a 02:00 build) are never mistaken for observations. Verified in Excel: 160 forecast rows hidden, last visible row 2026-12-10 15:00, formulas still count hidden rows correctly |
+| **Config** | `tblCities` (City, Lat, Lon, Threshold, Hours) and `tblAQI` (US AQI breakpoints) |
 | **RefreshLog** | `tblRefreshLog` — one row per builder run (time IST, rows, observed, forecast), backed by `refresh_log.csv` |
 
 Formula conventions used throughout:
@@ -226,7 +226,7 @@ python src/build_workbook.py     # fetch APIs -> workbooks + snapshot + media + 
 python src/reconcile.py          # independent check of the result (should print PASS)
 ```
 
-**Offline rebuild** (no network, from an existing snapshot): `AQ_FROM_CSV=snapshots/aq_20261210.csv AQ_NOW_IST="2026-12-10 15:30" python src/build_workbook.py` rebuilds both workbooks from that CSV and pins the observed/forecast boundary. It does not write a snapshot, refresh-log row or media.
+**Offline rebuild** (no network, from an existing snapshot): `AQ_FROM_CSV=snapshots/aq_20261210.csv AQ_NOW_IST="2026-12-10 15:52" python src/build_workbook.py` rebuilds both workbooks from that CSV and pins the observed/forecast boundary. It does not write a snapshot, refresh-log row or media.
 
 There is no API key: both endpoints are public and rate-limited, not authenticated (free tier limits in Licence & data terms). `AQ_NOW_IST="2026-12-10 00:07"` pins the observed/forecast boundary — used by edge test E3.
 
@@ -270,7 +270,7 @@ There is no API key: both endpoints are public and rate-limited, not authenticat
 - **Values workbook is a dated snapshot.** Its stale flag is frozen at build time by design; check its `RefreshStamp` date before quoting. The live workbook's flag is computed against `NOW()` and will (correctly) show STALE once the file is >3 h unrefreshed.
 - **One grid cell per city.** Lat/lon are city-centre points at 4 decimals; within-city variation (e.g. Delhi NCR extremes) is smoothed away by the ~11 km model grid.
 - **Sheet protection has no password.** It prevents accidents, not editing (Review > Unprotect Sheet). Thresholds/coordinate cells on Config are intentionally unprotected inputs.
-- **Findings panel is static.** The Dashboard findings are text written at build time, not formulas, so they stay on Delhi/this week's numbers when the selector changes. Rebuild to refresh them.
+- **Findings headlines are static.** Dashboard findings 1–2 are text written at build time, so they always describe the build week (the weather line 3 is live and follows the selector). Rebuild to refresh the headlines.
 - **No comparison with station data yet.** Nothing here has been checked against CPCB station readings; the modelled-data caveat applies to every number.
 - **Excel verification after rebuilds.** The shipped `.xlsx` files are generated by Python. After any rebuild, open `AirQuality.xlsx` in desktop Excel, confirm both charts show axis labels, and re-export `media/dashboard.pdf` from Excel.
 
@@ -292,6 +292,14 @@ In short: my licence covers my work; their terms govern their data. Do not redis
 Air quality: **CAMS — Copernicus Atmosphere Monitoring Service**, accessed via the [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api). Weather: [Open-Meteo Weather API](https://open-meteo.com/). Both require attribution under CC-BY 4.0 (see Licence & data terms); no API key is used.
 
 ## Changelog
+
+### v1.0.3 — 2026-12-10
+
+Selector-labelled titles and sheet order.
+
+- **Analysis titles follow the Dashboard selector.** The four section titles that named a city (Weather correlations, Day vs Night, By weekday, Category check) are now live formulas (`="Weather correlations — "&Dashboard!$C$3&" (selected city)"`, etc.) instead of builder text hard-coded to Delhi — verified for Delhi, Mumbai, Kolkata and Bengaluru. The Dashboard findings weather line (finding 3) is likewise a live formula (city name + current r values); headlines 1–2 remain static build findings.
+- **Sheet order** is now README, Dashboard, Analysis, Data, Config, RefreshLog (sheets are created in tab order upfront in the builder).
+- Rebuilt 15:52 IST from the same 15:00 observed boundary — figures unchanged; Excel verification 0 errors, print titles intact, reconciliation PASS.
 
 ### v1.0.2 — 2026-12-10
 
