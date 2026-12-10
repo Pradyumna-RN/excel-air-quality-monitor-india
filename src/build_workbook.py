@@ -324,6 +324,12 @@ def postprocess_formulas(path: Path):
                 return mo.group(1) + _xml_escape(_fix_spills(_transform_expr(body))) + mo.group(3)
             xml2 = pat.sub(repl, xml)
             changed.append((info, xml2.encode("utf-8")))
+        elif info.filename.startswith("xl/charts/chart") and info.filename.endswith(".xml"):
+            xml = data.decode("utf-8")
+            # openpyxl omits sourceLinked on data-label formats; Excel then ignores the
+            # format and prints full precision (145.1032609). Make it explicit.
+            xml = _re.sub(r'<numFmt formatCode="([^"]*)"\s*/>', r'<numFmt formatCode="\1" sourceLinked="0" />', xml)
+            changed.append((info, xml.encode("utf-8")))
         else:
             changed.append((info, data))
     with _zipfile.ZipFile(path, "w", _zipfile.ZIP_DEFLATED) as zout:
@@ -1138,6 +1144,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     line.height = 9.5
     line.width = 27
     line.y_axis.title = "PM2.5 / PM10 (µg/m³)"
+    line.y_axis.title.overlay = False
     line.x_axis.title = None
     line.y_axis.delete = False
     line.x_axis.delete = False
@@ -1173,6 +1180,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     bar.y_axis.delete = False
     bar.x_axis.title = None
     bar.y_axis.title = "Average PM2.5 (µg/m³, observed hours)"
+    bar.y_axis.title.overlay = False
     bar.x_axis.scaling.orientation = "maxMin"   # first (dirtiest) city at the top
     bar.y_axis.crosses = "max"                  # keep the value axis at the bottom
     bar.y_axis.number_format = "0"
