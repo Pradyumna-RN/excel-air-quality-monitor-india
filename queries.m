@@ -142,7 +142,9 @@ let
     CsvOnly = Table.SelectRows(Source, each Text.EndsWith([Name], ".csv")),
     SortedNewest = Table.Sort(CsvOnly, {{"DateModified", Order.Descending}}),
     WithContent = Table.AddColumn(SortedNewest, "Content",
-        each Csv.Document([Content], [Delimiter = ",", Encoding = 65001, ExtraValues = ExtraValues.Ignore])),
+        each Table.PromoteHeaders(
+            Csv.Document([Content], [Delimiter = ",", Encoding = 65001, ExtraValues = ExtraValues.Ignore]),
+            [PromoteAllScalars = true])),
     Combined = Table.Combine(WithContent[Content]),
     Typed = Table.TransformColumnTypes(Combined, {
         {"City", type text}, {"time", type datetime}, {"Date", type date},
@@ -150,7 +152,9 @@ let
         {"IsObserved", Int64.Type}, {"pm2_5", type number}, {"pm10", type number},
         {"us_aqi", type number}, {"temp", type number}, {"rh", type number}, {"wind", type number}}),
     Observed = Table.SelectRows(Typed, each [IsObserved] = 1),
-    Deduped = Table.Distinct(Observed, {"City", "time"}),
+    // Buffer so Table.Distinct keeps the first (newest-file) row per City + time.
+    Buffered = Table.Buffer(Observed),
+    Deduped = Table.Distinct(Buffered, {"City", "time"}),
     SortedOut = Table.Sort(Deduped, {{"City", Order.Ascending}, {"time", Order.Ascending}})
 in
     SortedOut

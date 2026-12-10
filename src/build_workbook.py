@@ -20,6 +20,9 @@ from pathlib import Path
 import requests
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, LineChart, Reference
+from openpyxl.chart.label import DataLabelList
+from openpyxl.chart.shapes import GraphicalProperties
+from openpyxl.drawing.line import LineProperties
 from openpyxl.chart.axis import ChartLines
 from openpyxl.chart.series import DataPoint
 from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, FormulaRule
@@ -124,6 +127,28 @@ def fetch_rows() -> tuple[list[dict], datetime]:
     return rows, now
 
 
+def load_rows_from_csv(path, now):
+    """Offline rebuild: read a values-only snapshot CSV (same columns as tblAQ)
+    instead of calling the APIs. IsObserved is recomputed against `now`."""
+    rows = []
+    with open(path, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            t = datetime.fromisoformat(r["time"])
+            def num(k):
+                v = r[k]
+                return float(v) if v not in ("", None) else None
+            rows.append({
+                "City": r["City"], "time": t, "Date": t.date(), "Hour": t.hour,
+                "DayPart": "Day" if 6 <= t.hour < 18 else "Night",
+                "Weekday": WEEKDAYS[t.weekday()],
+                "IsObserved": 1 if t <= now else 0,
+                "pm2_5": num("pm2_5"), "pm10": num("pm10"), "us_aqi": num("us_aqi"),
+                "temp": num("temp"), "rh": num("rh"), "wind": num("wind"),
+            })
+    rows.sort(key=lambda r: (r["City"], r["time"]))
+    return rows
+
+
 def pearson(xs, ys) -> float | None:
     pairs = [(x, y) for x, y in zip(xs, ys) if x is not None and y is not None]
     if len(pairs) < 3:
@@ -151,6 +176,7 @@ def strength(r) -> str:
 # _xlfn._xlws.* function here, the rest are _xlfn.*. Spill defined names are
 # stored as _xlfn.ANCHORARRAY(ref), not ref#. This transformer rewrites the
 # plain formulas below into that form inside the saved sheet XML.
+import html as _html
 import re as _re
 import zipfile as _zipfile
 from xml.sax.saxutils import escape as _xml_escape, unescape as _xml_unescape
@@ -294,7 +320,7 @@ def postprocess_formulas(path: Path):
         if info.filename.startswith("xl/worksheets/") and info.filename.endswith(".xml"):
             xml = data.decode("utf-8")
             def repl(mo):
-                body = _xml_unescape(mo.group(2))
+                body = _html.unescape(mo.group(2))  # also decodes &#181; style refs (openpyxl without lxml)
                 return mo.group(1) + _xml_escape(_fix_spills(_transform_expr(body))) + mo.group(3)
             xml2 = pat.sub(repl, xml)
             changed.append((info, xml2.encode("utf-8")))
@@ -400,55 +426,115 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     live = not values_only
     obs_count = len(calc["sel_obs"])
 
-    # ---------- README sheet
+    # ---------- README sheet (short sections, no clipped text)
     ws = wb.active
     ws.title = "README"
     ws.sheet_view.showGridLines = False
     ws.sheet_properties.tabColor = NAVY
-    ws.column_dimensions["A"].width = 34
-    ws.column_dimensions["B"].width = 95
-    ws["A1"] = "India City Air Quality Monitor"
-    ws["A1"].font = Font(name="Calibri", bold=True, size=18, color=NAVY)
-    ws.merge_cells("A1:B1")
-    lines = [
-        ("Business question", "Which Indian cities have the worst air now and over the last 7 days, at which hours does it peak, and which weather conditions (wind, humidity, temperature) go with it?"),
-        ("Sources & attribution", "Air quality: CAMS (Copernicus Atmosphere Monitoring Service) via the Open-Meteo Air Quality API. Weather: Open-Meteo Weather API. No API key required; follow both APIs' terms. Attribution line is on the Dashboard."),
-        ("Data terms & licence", "Code and workbook: MIT (LICENSE). The data is NOT under MIT: Open-Meteo's free API is for non-commercial use (under 10,000 calls/day) and its data is CC-BY 4.0 with CAMS/Open-Meteo attribution. Commercial use needs Open-Meteo's paid plan. Full terms in the repo README."),
-        ("Data caveat (read first)", "Modelled data from an atmospheric model on a ~11 km grid — NOT official monitoring-station readings. AQI is the US scale (us_aqi), not India's national AQI. Do not mix the two scales."),
-        ("How to refresh", "This file is generated from the live APIs by python src/build_workbook.py; run it again to refresh (it also rewrites AirQuality_values.xlsx and a CSV snapshot). For an in-Excel refresh, paste the queries in queries.m once (Power Query > Advanced Editor) and load AQ_Hourly to tblAQ and RefreshStamp to Dashboard!F3; Data > Refresh All then works natively in desktop Excel. Unattended: refresh.ps1 + Task Scheduler (PC on, Excel installed)."),
-        ("How the workbook is wired", "Config holds tblCities + tblAQI. Data holds tblAQ from Power Query query AQ_Hourly (fnAirQuality x fnWeather joined on City+time, IsObserved = 1 up to current IST hour). Every Analysis formula filters IsObserved = 1, so forecast hours never enter a result. Dashboard selectors: City in C3, Pollutant in C4. Full M code: queries.m."),
-        ("Assumptions", "Observed = model analysis values up to the current IST hour; later hours are forecast and excluded. Cities are ranked on average PM2.5 concentration, not averaged AQI (AQI is non-linear and reflects the worst pollutant at that hour). Threshold = 150 US AQI per city, editable in tblCities. Correlation is association, not causation. Formula.Firewall privacy is set to ignore for this workbook (workbook table + web source mix) — a deliberate choice."),
-        ("Limitations", "Grid smooths local hotspots; a single grid cell represents each city. us_aqi can be driven by a pollutant other than PM2.5. Past window is past_days + forecast_days from the API (7 + 2 days here); longer history comes from snapshots/ via query AQ_History. Refresh-on-open/timer need desktop Excel and an open file; they do not work in Excel for the web."),
-        ("Checks", "Analysis rows 48-59: cities loaded, rows per city, observed vs forecast counts, null PM2.5, latest observed time, coordinate sanity (India bbox lat 6-38, lon 68-98), refresh age and stale flag (STALE if the refresh stamp is >3 h older than the latest observed hour OR >3 h old vs now). Dashboard cell F4 repeats the stale flag. If the network is down a refresh fails loudly instead of presenting old numbers as current — the flags show STALE/BAD COORDS rather than silently wrong results."),
-        ("Pitfalls avoided", "Function queries loaded connection-only · forecast hours never treated as observed · US AQI labels only · CAMS/Open-Meteo attribution kept · modelled-data caveat stated wherever results are shown."),
-    ]
-    r = 3
-    for head, body in lines:
-        ws.cell(row=r, column=1, value=head).font = Font(name="Calibri", bold=True, color=NAVY, size=11)
-        c = ws.cell(row=r, column=2, value=body)
+    ws.column_dimensions["A"].width = 30
+    ws.column_dimensions["B"].width = 24
+    ws.column_dimensions["C"].width = 84
+    AMBER_BG = "FFF3D6"
+
+    def r_band(row, text, fill=NAVY):
+        ws.merge_cells(f"A{row}:C{row}")
+        c = ws[f"A{row}"]
+        c.value = text
+        c.font = Font(name="Calibri", bold=True, size=12, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor=fill)
+        c.alignment = Alignment(vertical="center", indent=1)
+        ws.row_dimensions[row].height = 22
+
+    def r_para(row, label, text, fill=None, link=None):
+        lab = ws.cell(row=row, column=1, value=label)
+        lab.font = Font(name="Calibri", bold=True, size=11, color=NAVY)
+        lab.alignment = Alignment(vertical="top", wrap_text=True, indent=1)
+        ws.merge_cells(f"B{row}:C{row}")
+        c = ws.cell(row=row, column=2, value=text)
+        c.font = Font(name="Calibri", size=11)
         c.alignment = Alignment(wrap_text=True, vertical="top")
-        ws.row_dimensions[r].height = 42 if len(body) > 180 else 30
-        r += 1
-    ws.cell(row=r, column=1, value="Data dictionary").font = Font(name="Calibri", bold=True, color=NAVY, size=11)
+        lines = max(1, -(-len(text) // 100))
+        ws.row_dimensions[row].height = max(20, 15.5 * lines + 6)
+        if fill:
+            for col in (1, 2, 3):
+                ws.cell(row=row, column=col).fill = PatternFill("solid", fgColor=fill)
+        if link:
+            lab.hyperlink = link
+            lab.font = Font(name="Calibri", bold=True, size=11, color="0563C1", underline="single")
+
+    ws.merge_cells("A1:C1")
+    ws["A1"] = "India City Air Quality Monitor"
+    ws["A1"].font = Font(name="Calibri", bold=True, size=20, color=NAVY)
+    ws.row_dimensions[1].height = 32
+    ws.merge_cells("A2:C2")
+    ws["A2"] = ("Hourly PM2.5, US AQI and weather for 5 Indian cities — which city is worst, "
+                "when it peaks, and what the weather is doing.")
+    ws["A2"].font = Font(name="Calibri", italic=True, size=11, color=GREY_TEXT)
+
+    r = 4
+    r_band(r, "START HERE — 3 steps"); r += 1
+    r_para(r, "1 · Open the Dashboard", "Key numbers are at the top, the charts are in the middle, and the Findings panel (right-hand side) states the conclusions in plain English.", link="#'Dashboard'!A1"); r += 1
+    r_para(r, "2 · Pick a city and pollutant", "Use the two yellow cells on the Dashboard (City = C3, Pollutant = C4). The time-series chart, weather correlations and day/night/weekday numbers follow your choice."); r += 1
+    r_para(r, "3 · Check the data status", "Dashboard cell F4 should say OK. STALE means the data is more than 3 hours old — refresh before quoting any number."); r += 2
+
+    r_band(r, "READ FIRST — what this data is, and is not", fill="B26B00"); r += 1
+    r_para(r, "Modelled, not measured", "Values come from the CAMS atmospheric model (~11 km grid) delivered by Open-Meteo. They are NOT readings from official monitoring stations and smooth out local hotspots. Confirm with CPCB station data before any health or enforcement claim.", fill=AMBER_BG); r += 1
+    r_para(r, "US AQI, not India's AQI", "The AQI here is the US scale (us_aqi). India's national AQI uses different bands. The two are never mixed in this workbook.", fill=AMBER_BG); r += 1
+    r_para(r, "One week of history", "7 days observed (plus 2 forecast days that are excluded from every result). Good for a weekly pattern, not for a season or a trend.", fill=AMBER_BG); r += 2
+
+    r_band(r, "SHEET GUIDE (click a name to jump)"); r += 1
+    for name, desc in (
+        ("Dashboard", "Key numbers, city comparison, charts, AQI legend and findings. Start here."),
+        ("Analysis", "Every calculation: per-city stats, hour-by-city grid, weather correlations, ranking, checks."),
+        ("Data", "tblAQ — the hourly table (City × hour: PM2.5, PM10, US AQI, temperature, humidity, wind)."),
+        ("Config", "tblCities (city, latitude, longitude, threshold) and tblAQI (US AQI category bands)."),
+        ("RefreshLog", "One row per refresh run, so gaps in refreshing are visible."),
+    ):
+        r_para(r, name, desc, link=f"#'{name}'!A1"); r += 1
     r += 1
-    for col, w_ in (("Column", "Unit / source / meaning"),):
-        ws.cell(row=r, column=1, value=col)
-        ws.cell(row=r, column=2, value=w_)
-    style_header_row(ws, r, 2, fill=TEAL)
-    r += 1
+
+    r_band(r, "HOW THE NUMBERS ARE CALCULATED"); r += 1
+    r_para(r, "Observed vs forecast", "IsObserved = 1 for hours up to the current IST hour. Every Analysis formula filters on it, so forecast hours never enter a result."); r += 1
+    r_para(r, "Ranking", "Cities are ranked by average PM2.5 concentration (µg/m³), not by averaged AQI — AQI is non-linear and reflects the worst pollutant at that hour."); r += 1
+    r_para(r, "Threshold flag", "A city's Latest US AQI turns red when it is above that city's threshold (default 150, editable in Config). Hours-above-threshold use the same value."); r += 1
+    r_para(r, "Weather link", "Correlation (r) between PM2.5 and wind / humidity / temperature for the selected city. r runs from −1 to +1. It shows association, not cause."); r += 1
+    r_para(r, "Checks", "Analysis rows 48–59: cities loaded, rows per city, observed vs forecast counts, null PM2.5, latest observed time, coordinate sanity (India bounding box), refresh age and the STALE flag."); r += 2
+
+    r_band(r, "REFRESHING THE DATA"); r += 1
+    r_para(r, "This file", "Built from the live APIs by python src/build_workbook.py. Run it again to refresh; it rewrites both workbooks and saves a CSV snapshot."); r += 1
+    r_para(r, "Optional: inside Excel", "Paste the queries from queries.m into Power Query (Advanced Editor), load AQ_Hourly to tblAQ and RefreshStamp to Dashboard!F3, then use Data > Refresh All. Set privacy levels to ignore for this workbook (a workbook table is mixed with web sources). Desktop Excel only; the timer works only while the file is open."); r += 1
+    r_para(r, "Optional: unattended", "refresh.ps1 + Windows Task Scheduler (PC on, desktop Excel installed, queries wired in)."); r += 2
+
+    r_band(r, "DATA DICTIONARY (tblAQ columns)"); r += 1
+    for j, h in enumerate(("Column", "Unit", "Meaning"), start=1):
+        ws.cell(row=r, column=j, value=h)
+    style_header_row(ws, r, 3, fill=TEAL); r += 1
     dictionary = [
-        ("City", "text · tblCities config"), ("time", "datetime IST · Open-Meteo hour of reading/forecast"),
-        ("Date / Hour / DayPart / Weekday", "derived · Day = 06:00–17:59, Night otherwise"),
-        ("IsObserved", "1 if time <= current IST time, else 0 (forecast)"),
-        ("pm2_5 / pm10", "µg/m³ · CAMS via Open-Meteo, modelled"),
-        ("us_aqi", "index · US AQI, worst pollutant that hour"),
-        ("temp / rh / wind", "°C / % / km/h · Open-Meteo weather at 2 m / 2 m / 10 m"),
+        ("City", "text", "City name, from Config > tblCities"),
+        ("time", "date-time (IST)", "Hour the value refers to"),
+        ("Date / Hour / Weekday", "derived", "Calendar date, hour 0–23, day name"),
+        ("DayPart", "Day / Night", "Day = 06:00–17:59 IST, Night = all other hours"),
+        ("IsObserved", "1 / 0", "1 = hour has passed (counted); 0 = forecast (excluded)"),
+        ("pm2_5 / pm10", "µg/m³", "Modelled fine / coarse particulate matter (CAMS via Open-Meteo)"),
+        ("us_aqi", "index", "US AQI — the worst pollutant at that hour"),
+        ("temp", "°C", "Air temperature at 2 m (Open-Meteo)"),
+        ("rh", "%", "Relative humidity at 2 m (Open-Meteo)"),
+        ("wind", "km/h", "Wind speed at 10 m (Open-Meteo)"),
     ]
-    for a, b in dictionary:
-        ws.cell(row=r, column=1, value=a).font = Font(name="Calibri", bold=True, size=10)
-        ws.cell(row=r, column=2, value=b)
+    for a_, u_, m_ in dictionary:
+        ws.cell(row=r, column=1, value=a_).font = Font(name="Calibri", bold=True, size=10)
+        ws.cell(row=r, column=1).alignment = Alignment(indent=1)
+        ws.cell(row=r, column=2, value=u_).font = Font(name="Calibri", size=10)
+        ws.cell(row=r, column=3, value=m_).font = Font(name="Calibri", size=10)
+        for col in (1, 2, 3):
+            ws.cell(row=r, column=col).border = BORDER
         r += 1
     r += 1
+
+    r_band(r, "SOURCES AND LICENCE"); r += 1
+    r_para(r, "Attribution", "Air quality: CAMS — Copernicus Atmosphere Monitoring Service, via the Open-Meteo Air Quality API. Weather: Open-Meteo Weather API. No API key is used."); r += 1
+    r_para(r, "Licence", "Code and workbook: MIT. The data is not MIT: Open-Meteo's free API is for non-commercial use (CC-BY 4.0, attribution required). Commercial use needs Open-Meteo's paid plan."); r += 2
+
     worst, clean = calc["ranking"][0], calc["ranking"][-1]
     peak_hour = max(calc["all_city_hour"], key=calc["all_city_hour"].get)
     strong_var = max(calc["corr"], key=lambda k: abs(calc["corr"][k]) if calc["corr"][k] is not None else -1)
@@ -459,17 +545,16 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         f"({calc['stats'][clean]['avg']:.0f} µg/m³). Across the five cities pollution peaks at "
         f"{peak_hour:02d}:00 IST on average. For {DEFAULT_CITY}, {var_label} shows the strongest "
         f"weather association with PM2.5 (r = {calc['corr'][strong_var]:.2f}, {strength(calc['corr'][strong_var])}) — "
-        "an association in modelled data, not proof of causation."
+        "an association in one week of modelled data, not proof of cause."
     )
-    ws.cell(row=r, column=1, value="Findings (this build)").font = Font(name="Calibri", bold=True, color=NAVY, size=11)
-    c = ws.cell(row=r + 1, column=2, value=findings)
-    c.alignment = Alignment(wrap_text=True, vertical="top")
-    ws.row_dimensions[r + 1].height = 45
-    ws.cell(row=r + 3, column=1, value="Values snapshot").font = Font(name="Calibri", bold=True, color=NAVY, size=11)
-    ws.cell(row=r + 3, column=2, value="AirQuality_values.xlsx holds the same sheets with every formula replaced by its computed value, for reviewers without Excel or for quick reading.")
+    r_band(r, "FINDINGS (this build)"); r += 1
+    r_para(r, "Summary", findings); r += 1
+    r_para(r, "Values-only copy", "AirQuality_values.xlsx holds the same sheets with every formula replaced by its value — for reviewers without Excel, or for quick reading."); r += 1
+    ws.freeze_panes = "A3"
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.orientation = "portrait"
     ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
 
     # ---------- Config
     cfg = wb.create_sheet("Config")
@@ -759,7 +844,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     section_title(ana, f"{cl(day_col)}16:{cl(day_col + 1)}16", "Selected-city series (chart source)")
     ana.cell(row=17, column=day_col, value="time")
     ana.cell(row=17, column=day_col + 1, value="value")
-    for j in (day_col, day_col + 1):
+    ana.cell(row=17, column=helper_col, value="axis label")
+    for j in (day_col, day_col + 1, helper_col):
         c = ana.cell(row=17, column=j)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor=TEAL)
@@ -778,8 +864,11 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
                          value=(f"=IF({k}<{hv4},IF(Dashboard!$C$4=\"PM2.5\","
                                 f"INDEX(tblAQ[pm2_5],{hv3}+{k}),INDEX(tblAQ[pm10],{hv3}+{k})),NA())"))
             v.number_format = "0.0"
+            ana.cell(row=row, column=helper_col,
+                     value=f'=IF(ISNUMBER({cl(day_col)}{row}),IF(HOUR({cl(day_col)}{row})=0,TEXT({cl(day_col)}{row},"dd-mmm"),""),"")')
     else:
         for k, r0 in enumerate(calc["sel_obs"]):
+            ana.cell(row=18 + k, column=helper_col, value=r0["time"].strftime("%d-%b") if r0["time"].hour == 0 else "")
             ana.cell(row=18 + k, column=day_col, value=r0["time"]).number_format = "yyyy-mm-dd hh:mm"
             ana.cell(row=18 + k, column=day_col + 1, value=r0["pm2_5"]).number_format = "0.0"
         for k in range(len(calc["sel_obs"]), 192):
@@ -848,7 +937,11 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         fill=PatternFill("solid", fgColor="F8D7DA"), font=Font(color="842029", bold=True)))
     ana.conditional_formatting.add("B59", FormulaRule(formula=['$B$59>3'],
         fill=PatternFill("solid", fgColor="F8D7DA"), font=Font(color="842029", bold=True)))
-    widths = ([16] + [12] * n_cities + [12, 22, 11, 20, 4, 19, 13, 20, 14])
+    ana.conditional_formatting.add("B50:B58", FormulaRule(formula=['$B50="OK"'],
+        font=Font(color="1E7B34", bold=True)))
+    for rr in range(50, 60):
+        ana.cell(row=rr, column=2).alignment = Alignment(horizontal="center")
+    widths = ([25] + [12] * n_cities + [12, 22, 11, 20, 4, 19, 13, 20, 14])
     # city column B keeps a touch more room for its header
     widths[1] = 18
     for col_idx, w_ in enumerate(widths, start=1):
@@ -932,14 +1025,13 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     db.add_data_validation(dv_pol); dv_pol.add("C4")
 
     db.merge_cells("A5:H5")
-    db["A5"] = ("Air quality data: CAMS (Copernicus Atmosphere Monitoring Service) via Open-Meteo. "
-                "Modelled data on a ~11 km grid, not official station readings. AQI shown on the US scale; weather via Open-Meteo. "
-                "Data terms are Open-Meteo's (free API, non-commercial, CC-BY 4.0) — see README; this workbook's MIT licence does not cover the data.")
+    db["A5"] = ("Data: CAMS (Copernicus Atmosphere Monitoring Service) via Open-Meteo — modelled on a ~11 km grid, "
+                "not official station readings. AQI is the US scale. Weather: Open-Meteo. Data terms: see README sheet.")
     db["A5"].alignment = Alignment(wrap_text=True, vertical="center")
     db["A5"].font = Font(name="Calibri", size=10, color=GREY_TEXT, italic=True)
-    db.row_dimensions[5].height = 42
+    db.row_dimensions[5].height = 30
 
-    section_title(db, "A6:H6", "Key indicators — observed hours, last 7 days")
+    section_title(db, "A6:H6", "1 · KEY NUMBERS — observed hours, last 7 days")
     db.row_dimensions[6].height = 22
     kpis = [
         ("A7:B7", "A8:B8", "A9:B9", "WORST CITY (avg PM2.5)",
@@ -977,9 +1069,9 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         s.alignment = Alignment(horizontal="center")
     db.row_dimensions[8].height = 30
 
-    section_title(db, "A11:H11", "City summary — observed hours (ranking uses PM2.5 concentration, not averaged AQI)")
+    section_title(db, "A11:H11", "2 · CITY COMPARISON — ranked on average PM2.5 (red = latest AQI above threshold)")
     db.row_dimensions[11].height = 22
-    for j, h in enumerate(["City", "Avg PM2.5", "Latest PM2.5", "Latest US AQI", "Hours >150", "% above", "Worst hour", "Threshold"], start=1):
+    for j, h in enumerate(["City", "Avg PM2.5 (µg/m³)", "Latest PM2.5 (µg/m³)", "Latest US AQI", "Hours above threshold", "% of hours above", "Peak hour (IST)", "Threshold (US AQI)"], start=1):
         c = db.cell(row=12, column=j, value=h)
         c.font = Font(name="Calibri", bold=True, color="FFFFFF", size=10)
         c.fill = PatternFill("solid", fgColor=NAVY)
@@ -1019,19 +1111,29 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     # (The old one-line note under the summary moved into the How-to-read
     # panel at I4:L8 — a fixed note row would collide with city row 6+.)
 
-    section_title(db, "A19:H19", "Selected city — pollutant over time (observed only). Change C3 / C4 above.")
+    section_title(db, "A19:H19", "3 · SELECTED CITY OVER TIME — change City / Pollutant in C3 / C4")
+    db["A19"] = ('="3 · "&UPPER($C$3)&" — "&$C$4&" over time (observed hours). Change City / Pollutant in C3 / C4"' if live
+                 else f"3 · {DEFAULT_CITY.upper()} — {DEFAULT_POLLUTANT} over time (observed hours). Change City / Pollutant in C3 / C4")
     db.row_dimensions[19].height = 22
     line = LineChart()
-    line.title = "Selected-city pollutant over time (observed)"
+    line.title = None
+    line.legend = None
+    line.varyColors = False
     line.style = 2
     line.height = 9.5
     line.width = 27
-    line.y_axis.title = "µg/m³"
-    line.x_axis.title = "Time (IST)"
-    line.x_axis.tickLblSkip = 24
+    line.y_axis.title = "PM2.5 / PM10 (µg/m³)"
+    line.x_axis.title = None
+    line.y_axis.delete = False
+    line.x_axis.delete = False
+    line.x_axis.axPos = "b"
+    line.x_axis.auto = False
+    line.x_axis.tickLblSkip = 1
     line.x_axis.tickMarkSkip = 24
+    line.y_axis.number_format = "0"
+    line.y_axis.majorGridlines.spPr = GraphicalProperties(ln=LineProperties(solidFill="D5DEE3"))
     data = Reference(ana, min_col=day_col + 1, min_row=17, max_row=17 + obs_count)
-    cats_ref = Reference(ana, min_col=day_col, min_row=18, max_row=17 + obs_count)
+    cats_ref = Reference(ana, min_col=helper_col, min_row=18, max_row=17 + obs_count)
     line.add_data(data, titles_from_data=True)
     line.set_categories(cats_ref)
     s0 = line.series[0]
@@ -1041,28 +1143,40 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     s0.smooth = False
     db.add_chart(line, "A20")
 
-    section_title(db, "A38:H38", "City ranking by average PM2.5 — observed hours (from Analysis ranking)")
+    section_title(db, "A38:H38", "4 · CITY RANKING — average PM2.5, observed hours (µg/m³)")
     db.row_dimensions[38].height = 22
     bar = BarChart()
     bar.type = "bar"
-    bar.title = "Average PM2.5 by city (µg/m³, observed)"
+    bar.title = None
+    bar.legend = None
+    bar.varyColors = False
     bar.style = 10
     bar.height = 8.5
     bar.width = 27
-    bar.x_axis.title = "Avg PM2.5 (µg/m³)"
-    bar.y_axis.title = None
-    bar.y_axis.scaling.orientation = "maxMin"
+    bar.gapWidth = 60
+    bar.x_axis.delete = False
+    bar.y_axis.delete = False
+    bar.x_axis.title = None
+    bar.y_axis.title = "Average PM2.5 (µg/m³, observed hours)"
+    bar.x_axis.scaling.orientation = "maxMin"   # first (dirtiest) city at the top
+    bar.y_axis.crosses = "max"                  # keep the value axis at the bottom
+    bar.y_axis.number_format = "0"
+    bar.y_axis.majorGridlines.spPr = GraphicalProperties(ln=LineProperties(solidFill="D5DEE3"))
     bar_data = Reference(ana, min_col=corr_col + 2, min_row=16, max_row=16 + n_cities)
     bar_cats = Reference(ana, min_col=corr_col + 1, min_row=17, max_row=16 + n_cities)
     bar.add_data(bar_data, titles_from_data=True)
     bar.set_categories(bar_cats)
     bar.series[0].graphicalProperties.solidFill = TEAL
     bar.series[0].graphicalProperties.line.solidFill = TEAL
-    bar.shape = 4
-    bar.legend = None
+    bar.dataLabels = DataLabelList()
+    bar.dataLabels.showVal = True
+    bar.dataLabels.showSerName = False
+    bar.dataLabels.showCatName = False
+    bar.dataLabels.showLegendKey = False
+    bar.dataLabels.numFmt = "0"
     db.add_chart(bar, "A39")
 
-    section_title(db, "A56:H56", "Hour-of-day heatmap — avg PM2.5 by city (observed, µg/m³)")
+    section_title(db, "A56:H56", "5 · WHEN DOES IT PEAK — average PM2.5 by hour of day (darker = dirtier, µg/m³)")
     db.row_dimensions[56].height = 22
     db.cell(row=57, column=1, value="Hour")
     for j, (city, *_r) in enumerate(CITIES, start=2):
@@ -1082,9 +1196,8 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         start_type="min", start_color="E3EEF7", mid_type="percentile", mid_value=55,
         mid_color="F2C572", end_type="max", end_color="D55E00"))
     db.merge_cells("A83:H85")
-    db["A83"] = ("How to refresh: desktop Excel 365 — Data > Refresh All (or refresh-on-open / every 60 min while open). "
-                 "Headless: python src/build_workbook.py. Unattended: refresh.ps1 via Task Scheduler. "
-                 "Modelled CAMS data (~11 km grid), US AQI — see the README sheet for assumptions, checks and the data dictionary.")
+    db["A83"] = ("Refresh: python src/build_workbook.py, or Data > Refresh All if queries.m is wired in. "
+                 "Assumptions, checks and the data dictionary are on the README sheet.")
     db["A83"].alignment = Alignment(wrap_text=True, vertical="top")
     db["A83"].font = Font(name="Calibri", size=10, color=GREY_TEXT)
 
@@ -1096,19 +1209,19 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     # colour-blind readers.
     for col, w_ in zip("IJKL", [24, 30, 13, 30]):
         db.column_dimensions[col].width = w_
-    section_title(db, "I3:L3", "How to read this dashboard")
+    section_title(db, "I3:L3", "HOW TO READ THIS DASHBOARD")
     db.merge_cells("I4:L8")
-    db["I4"] = ("• Pick a city in C3 and a pollutant in C4 — the chart, correlations, day/night and weekday blocks follow the selection.\n"
-                "• Every number is observed hours only; forecast hours are excluded everywhere.\n"
-                "• Red fill in Latest US AQI = above that city's threshold (col H, default 150). The number is in col D — colour is never the only signal.\n"
-                "• AQI is the US scale (worst pollutant that hour); PM2.5/PM10 are µg/m³.\n"
-                "• F4 = STALE means the refresh stamp is >3 h old (or mismatched with the latest data hour): refresh before quoting.")
+    db["I4"] = ("• Pick a city (C3) and pollutant (C4): the time-series chart, correlations and day/night numbers follow.\n"
+                "• Only observed hours are counted — forecast hours are excluded everywhere.\n"
+                "• Red Latest US AQI = above that city's threshold (column H, default 150).\n"
+                "• AQI is the US scale; PM2.5 / PM10 are in µg/m³.\n"
+                "• Data status F4 = STALE: older than 3 hours — refresh before quoting.")
     db["I4"].alignment = Alignment(wrap_text=True, vertical="top")
     db["I4"].font = Font(name="Calibri", size=10, color=NAVY)
     for r in range(5, 9):
         db.row_dimensions[r].height = 30 if db.row_dimensions[r].height is None else db.row_dimensions[r].height
 
-    section_title(db, "I11:L11", "US AQI legend — category colours & ranges")
+    section_title(db, "I11:L11", "US AQI LEGEND — what the categories mean")
     for col, h in (("I", "Category"), ("K", "US AQI"), ("L", "Health meaning")):
         c = db[f"{col}12"]; c.value = h
         c.font = Font(name="Calibri", bold=True, color="FFFFFF", size=10)
@@ -1139,7 +1252,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     db["I19"].alignment = Alignment(wrap_text=True, vertical="top")
     db["I19"].font = Font(name="Calibri", size=10, color=GREY_TEXT, italic=True)
 
-    section_title(db, "I22:L22", "Findings — so what (this build)")
+    section_title(db, "I22:L22", "KEY FINDINGS (this build, one week of modelled data)")
     findings = [
         (f"1) Worst air: {worst} averages {st[worst]['avg']:.0f} µg/m³ PM2.5 and spent "
          f"{st[worst]['pct']:.0%} of observed hours above US AQI 150; cleanest is {clean} "
@@ -1156,10 +1269,10 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         db.merge_cells(f"I{r0}:L{r0 + 2}")
         c = db[f"I{r0}"]; c.value = txt
         c.alignment = Alignment(wrap_text=True, vertical="top")
-        c.font = Font(name="Calibri", size=10, color=NAVY)
+        c.font = Font(name="Calibri", size=11, color=NAVY)
         c.fill = PatternFill("solid", fgColor=LIGHT)
         for rr in range(r0, r0 + 3):
-            db.row_dimensions[rr].height = 22
+            db.row_dimensions[rr].height = 24
 
     db.freeze_panes = "A3"
     db.sheet_properties.pageSetUpPr.fitToPage = True
@@ -1346,6 +1459,15 @@ def append_refresh_log(rows, now):
 
 
 def main():
+    offline = os.environ.get("AQ_FROM_CSV")
+    if offline:
+        now = now_ist_naive()
+        rows = load_rows_from_csv(offline, now)
+        calc = compute(rows)
+        build(rows, now, calc, values_only=False, out_path=ROOT / "AirQuality.xlsx")
+        build(rows, now, calc, values_only=True, out_path=ROOT / "AirQuality_values.xlsx")
+        print("offline build from", offline, "now=", now, "rows=", len(rows))
+        return
     try:
         rows, now = fetch_rows()
     except requests.RequestException as exc:
