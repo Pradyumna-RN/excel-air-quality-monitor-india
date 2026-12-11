@@ -12,10 +12,14 @@ No API key required. See README.md for attribution and caveats.
 from __future__ import annotations
 
 import csv
+import html as _html
 import math
 import os
+import re as _re
+import zipfile as _zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from xml.sax.saxutils import escape as _xml_escape
 
 import requests
 from openpyxl import Workbook
@@ -23,9 +27,7 @@ from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.chart.label import DataLabelList
 from openpyxl.chart.shapes import GraphicalProperties
 from openpyxl.drawing.line import LineProperties
-from openpyxl.chart.axis import ChartLines
-from openpyxl.chart.series import DataPoint
-from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, FormulaRule
+from openpyxl.formatting.rule import ColorScaleRule, FormulaRule
 from openpyxl.worksheet.page import PageMargins
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 from openpyxl.utils import get_column_letter
@@ -176,10 +178,6 @@ def strength(r) -> str:
 # _xlfn._xlws.* function here, the rest are _xlfn.*. Spill defined names are
 # stored as _xlfn.ANCHORARRAY(ref), not ref#. This transformer rewrites the
 # plain formulas below into that form inside the saved sheet XML.
-import html as _html
-import re as _re
-import zipfile as _zipfile
-from xml.sax.saxutils import escape as _xml_escape, unescape as _xml_unescape
 
 _XLFN = {"LET", "LAMBDA", "MAP", "XLOOKUP", "SEQUENCE", "SORTBY", "UNIQUE",
          "TAKE", "DROP", "MAXIFS", "MINIFS"}
@@ -583,7 +581,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         cfg.cell(row=i, column=4, value=thr).number_format = "0"
         h = cfg.cell(row=i, column=5)
         if live:
-            h.value = f"=COUNTIF(tblAQ[City],tblCities[[#This Row],[City]])"
+            h.value = "=COUNTIF(tblAQ[City],tblCities[[#This Row],[City]])"
         else:
             h.value = sum(1 for r in rows if r["City"] == city)
         h.number_format = "0"
@@ -688,7 +686,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     for i, (city, *_rest) in enumerate(CITIES, start=2):
         ana.cell(row=i, column=1, value=city)
         if live:
-            row_ref = f"tblStats[[#This Row],[City]]"
+            row_ref = "tblStats[[#This Row],[City]]"
             ana.cell(row=i, column=2, value=f"=AVERAGEIFS(tblAQ[pm2_5],tblAQ[City],{row_ref},tblAQ[IsObserved],1)")
             ana.cell(row=i, column=3, value=f'=COUNTIFS(tblAQ[City],{row_ref},tblAQ[IsObserved],1,tblAQ[us_aqi],">"&INDEX(tblCities[Threshold],MATCH({row_ref},tblCities[City],0)))')
             ana.cell(row=i, column=4, value='=IFERROR(tblStats[[#This Row],[HoursAbove]]/COUNTIFS(tblAQ[City],tblStats[[#This Row],[City]],tblAQ[IsObserved],1,tblAQ[us_aqi],"<>"),0)')
@@ -818,7 +816,7 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
         # works in every Excel version and needs no dynamic-array support.
         for k in range(len(CITIES)):
             row = 17 + k
-            ana.cell(row=row, column=corr_col, value=f"=ROW()-16")
+            ana.cell(row=row, column=corr_col, value="=ROW()-16")
             ana.cell(row=row, column=corr_col + 2, value=f"=LARGE(tblStats[AvgPM25],${cl(corr_col)}{row})")
             ana.cell(row=row, column=corr_col + 1, value=f"=INDEX(tblStats[City],MATCH(${cl(corr_col + 2)}{row},tblStats[AvgPM25],0))")
     else:
@@ -872,7 +870,6 @@ def build(rows, now, calc, values_only: bool, out_path: Path):
     # Per-row classic formulas: one fixed 192-row window (max observed hours
     # per city for past_days=7), NA() beyond the observed block so the chart
     # shows gaps rather than forecast values. Replaces the FILTER spill.
-    series_last = 17 + 192
     if live:
         for k in range(192):
             row = 18 + k

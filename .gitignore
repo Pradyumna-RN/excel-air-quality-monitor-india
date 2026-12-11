@@ -3,3 +3,10 @@ __pycache__/
 .DS_Store
 .env
 ~$*.xlsx
+*.pyc
+.venv/
+venv/
+.idea/
+.vscode/
+Thumbs.db
+*.tmp
